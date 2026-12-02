@@ -19,3 +19,8 @@ class DataSourceError(EcoEconomyError):
 
 class ExternalAPIError(EcoEconomyError):
     """Error de comunicacion o formato al consultar una API externa."""
+
+
+# Error propio para fallos al consultar el servicio de Gemini.
+class GeminiServiceError(ExternalAPIError):
+    """Error de autenticacion, cuota, conexion o respuesta vacia en Gemini."""

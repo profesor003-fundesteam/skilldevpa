@@ -133,6 +133,21 @@ class OwidService:
             for row in unique_countries.itertuples(index=False)
         ]
 
+    def get_available_years(
+        self,
+        iso_code: str,
+        require_co2: bool = True,
+    ) -> list[int]:
+        """Devuelve los anos ordenados disponibles en OWID para un pais."""
+        normalized_iso = normalize_iso_code(iso_code)
+        df = self.load_dataset()
+        country_df = df.loc[df["iso_code"] == normalized_iso]
+        if require_co2:
+            country_df = country_df.dropna(subset=["co2"])
+        if country_df.empty:
+            return []
+        return sorted(country_df["year"].astype(int).unique().tolist())
+
     def get_emissions(
         self,
         iso_code: str,

@@ -1,0 +1,229 @@
+"""Pruebas unitarias para helpers y graficas de la Fase 5 (Streamlit)."""
+
+from __future__ import annotations
+
+import json
+import math
+
+import pandas as pd
+import plotly.graph_objects as go
+
+from app.models.schemas import ComparableDataset, SourceCoverage
+from app.services.analysis_service import (
+    analyze_comparable_dataset,
+    analyze_period,
+)
+from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
+from frontend.charts import (
+    build_gdp_co2_series_chart,
+    build_owid_per_capita_chart,
+    build_start_end_comparison_chart,
+)
+from frontend.ui_helpers import (
+    SUGGESTED_QUESTIONS,
+    build_interpretation_text,
+    build_owid_context,
+    format_carbon_intensity,
+    format_co2_mt,
+    format_decoupling_label,
+    format_gdp_usd,
+    format_trend_label,
+    format_variation_pct,
+)
+
+
+def _sample_dataset(num_years: int = 4) -> ComparableDataset:
+    """Construye un ComparableDataset de prueba con varios anos."""
+    years = [2015 + i for i in range(num_years)]
+    df = pd.DataFrame(
+        {
+            "iso_code": ["PAN"] * num_years,
+            "country": ["Panama"] * num_years,
+            "year": years,
+            "co2": [10.0 + i * 0.5 for i in range(num_years)],
+            "co2_per_capita": [2.5 + i * 0.1 for i in range(num_years)],
+            "population": [4_000_000 + i * 50_000 for i in range(num_years)],
+            WORLDBANK_GDP_COLUMN: [
+                50_000_000_000.0 + i * 2_000_000_000.0
+                for i in range(num_years)
+            ],
+        }
+    )
+    coverage = SourceCoverage(
+        iso_code="PAN",
+        requested_start_year=years[0],
+        requested_end_year=years[-1],
+        owid_years=tuple(years),
+        worldbank_years=tuple(years),
+        comparable_years=tuple(years),
+        missing_years=(),
+    )
+    return ComparableDataset(
+        iso_code="PAN",
+        country="Panama",
+        data=df,
+        coverage=coverage,
+        units={
+            "co2": "million_tonnes_co2",
+            WORLDBANK_GDP_COLUMN: "constant_2015_usd",
+        },
+    )
+
+
+def _empty_dataset() -> ComparableDataset:
+    """Construye un ComparableDataset vacio para probar casos limite."""
+    df = pd.DataFrame(
+        columns=[
+            "iso_code",
+            "country",
+            "year",
+            "co2",
+            "co2_per_capita",
+            "population",
+            WORLDBANK_GDP_COLUMN,
+        ]
+    )
+    coverage = SourceCoverage(
+        iso_code="PAN",
+        requested_start_year=2015,
+        requested_end_year=2020,
+        owid_years=(),
+        worldbank_years=(),
+        comparable_years=(),
+        missing_years=(2015, 2016, 2017, 2018, 2019, 2020),
+    )
+    return ComparableDataset(
+        iso_code="PAN",
+        country="Panama",
+        data=df,
+        coverage=coverage,
+        units={},
+    )
+
+
+class TestUiHelpers:
+    """Pruebas de formateo y armado del contexto OWID para el chatbot."""
+
+    def test_build_owid_context_extracts_summary_and_json(self) -> None:
+        dataset = _sample_dataset(num_years=4)
+        context = build_owid_context(dataset)
+
+        # Debe serializarse a JSON sin errores.
+        serialized = json.dumps(context)
+        assert "Panama" in serialized
+
+        summary = context["owid_summary"]
+        assert summary["co2_per_capita_start"] == 2.5
+        assert summary["co2_per_capita_end"] == 2.8
+        assert summary["population_start"] == 4_000_000
+        assert summary["population_end"] == 4_150_000
+        assert summary["peak_co2"] == {"year": 2018, "co2": 11.5}
+        assert summary["min_co2"] == {"year": 2015, "co2": 10.0}
+        assert context["series_truncated"] is False
+        assert len(context["annual_series"]) == 4
+
+    def test_build_owid_context_samples_long_series_keeping_ends(self) -> None:
+        dataset = _sample_dataset(num_years=15)
+        context = build_owid_context(dataset, max_rows=5)
+
+        series = context["annual_series"]
+        assert context["series_truncated"] is True
+        assert len(series) == 5
+        assert series[0]["year"] == 2015
+        assert series[-1]["year"] == 2029
+
+    def test_build_owid_context_handles_empty_dataset(self) -> None:
+        context = build_owid_context(_empty_dataset())
+
+        assert context["annual_series"] == []
+        assert context["owid_summary"]["peak_co2"] is None
+        assert context["owid_summary"]["population_start"] is None
+
+    def test_formatters_handle_values_and_missing(self) -> None:
+        assert format_gdp_usd(1.5e12) == "USD 1.50 billones"
+        assert format_gdp_usd(67.4e9) == "USD 67.40 mil millones"
+        assert format_gdp_usd(540e6) == "USD 540.00 millones"
+        assert format_gdp_usd(500.0) == "USD 500.00"
+        assert format_gdp_usd(None) == "Sin datos"
+        assert format_gdp_usd(math.nan) == "Sin datos"
+
+        assert format_co2_mt(10.83) == "10.83 Mt CO2"
+        assert format_co2_mt(None) == "Sin datos"
+
+        assert format_variation_pct(24.812) == "+24.81%"
+        assert format_variation_pct(-5.5) == "-5.50%"
+        assert format_variation_pct(None) == "Sin datos"
+
+        # 10 Mt / 50 mil millones USD = 200 t CO2 / millon USD.
+        assert (
+            format_carbon_intensity(10.0 / 50_000_000_000.0)
+            == "200.00 t CO2 / millón USD"
+        )
+        assert format_carbon_intensity(None) == "Sin datos"
+
+        assert (
+            format_decoupling_label("desacoplamiento_relativo")
+            == "Desacoplamiento relativo"
+        )
+        assert format_trend_label("aumenta") == "Aumenta"
+        assert len(SUGGESTED_QUESTIONS) >= 3
+        assert all(len(question) <= 100 for question in SUGGESTED_QUESTIONS)
+
+    def test_build_interpretation_text_normal_and_missing(self) -> None:
+        dataset = _sample_dataset(num_years=4)
+        analysis = analyze_comparable_dataset(dataset)
+        text = build_interpretation_text(analysis)
+        assert "Panama" in text
+        assert "2015" in text and "2018" in text
+
+        missing = analyze_period(
+            "PAN", 2015, 2020, None, 100.0, 10.0, 12.0, country="Panama"
+        )
+        missing_text = build_interpretation_text(missing)
+        assert "No hay datos comparables" in missing_text
+
+
+class TestPlotlyCharts:
+    """Pruebas de construccion de graficas Plotly con datos y vacias."""
+
+    def test_gdp_co2_series_chart_valid_and_empty(self) -> None:
+        fig = build_gdp_co2_series_chart(_sample_dataset())
+        assert isinstance(fig, go.Figure)
+        assert len(fig.data) == 2
+
+        empty_fig = build_gdp_co2_series_chart(_empty_dataset())
+        assert isinstance(empty_fig, go.Figure)
+        assert len(empty_fig.data) == 0
+        assert len(empty_fig.layout.annotations) == 1
+
+    def test_start_end_comparison_chart_valid_and_missing(self) -> None:
+        analysis = analyze_comparable_dataset(_sample_dataset())
+        fig = build_start_end_comparison_chart(analysis)
+        assert isinstance(fig, go.Figure)
+        assert len(fig.data) == 1
+        assert len(fig.data[0].x) == 3
+
+        missing = analyze_period("PAN", 2015, 2020, None, None, None, None)
+        empty_fig = build_start_end_comparison_chart(missing)
+        assert len(empty_fig.data) == 0
+        assert len(empty_fig.layout.annotations) == 1
+
+    def test_owid_per_capita_chart_valid_empty_and_missing_col(self) -> None:
+        fig = build_owid_per_capita_chart(_sample_dataset())
+        assert isinstance(fig, go.Figure)
+        assert len(fig.data) == 1
+
+        empty_fig = build_owid_per_capita_chart(_empty_dataset())
+        assert len(empty_fig.data) == 0
+
+        # Dataset sin la columna co2_per_capita no debe lanzar error.
+        ds = _sample_dataset()
+        no_col_ds = ComparableDataset(
+            iso_code=ds.iso_code,
+            country=ds.country,
+            data=ds.data.drop(columns=["co2_per_capita"]),
+            coverage=ds.coverage,
+            units=ds.units,
+        )
+        no_col_fig = build_owid_per_capita_chart(no_col_ds)
+        assert len(no_col_fig.data) == 0
