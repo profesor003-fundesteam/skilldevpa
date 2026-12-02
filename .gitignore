@@ -1,0 +1,50 @@
+# Configuracion personal del agente (no versionar)
+agent/
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# Bytecode y artefactos de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Pruebas, cobertura y linters
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Logs y archivos temporales
+*.log
+logs/
+tmp/
+*.tmp
+data/*.tmp
+data/*.bak
+
+# Editores y sistema operativo
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
