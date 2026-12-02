@@ -29,17 +29,30 @@ MAX_QUESTION_LENGTH = 2000
 MAX_HISTORY_MESSAGES = 6
 VALID_CHAT_ROLES = {"user", "assistant"}
 
+# Respuesta fija cuando el usuario pregunta algo ajeno al dataset.
+OUT_OF_SCOPE_MESSAGE = (
+    "Lo siento, desconozco información sobre ese tema. Solo puedo responder "
+    "preguntas relacionadas con los datos del dataset OWID y el análisis "
+    "económico y ambiental (PIB, emisiones de CO2, intensidad de carbono, "
+    "desacoplamiento y población)."
+)
+
 # Reglas fijas para que Gemini responda en espanol y sin inventar datos.
 SYSTEM_INSTRUCTION = (
     "Eres un asistente de analisis economico y ambiental para EcoEconomy "
     "Analyzer. Responde siempre en espanol con un lenguaje claro y simple. "
-    "Usa unicamente los datos entregados en el bloque JSON del analisis. "
-    "No inventes cifras, no recalcules indicadores ni rellenes anos "
-    "faltantes. Si un valor es null o falta en la cobertura temporal, dilo "
-    "de forma directa. Respeta las unidades del bloque units y la "
-    "clasificacion calculada por Python. Recuerda siempre que una "
+    "Usa unicamente los datos entregados en los bloques JSON del analisis "
+    "y del dataset OWID. No inventes cifras, no recalcules indicadores ni "
+    "rellenes anos faltantes. Si un valor es null o falta en la cobertura "
+    "temporal, dilo de forma directa. Respeta las unidades del bloque units "
+    "y la clasificacion calculada por Python. Recuerda siempre que una "
     "coincidencia entre el PIB y las emisiones de CO2 describe una "
-    "tendencia, pero no demuestra causalidad directa."
+    "tendencia, pero no demuestra causalidad directa. "
+    "Si la pregunta del usuario no esta relacionada con el pais analizado, "
+    "el PIB, las emisiones de CO2, la intensidad de carbono, el "
+    "desacoplamiento, la poblacion o el contenido del dataset OWID, "
+    "rechaza responder sobre otros temas y responde exactamente con este "
+    f"mensaje: '{OUT_OF_SCOPE_MESSAGE}'"
 )
 
 DEFAULT_SUMMARY_QUESTION = (
@@ -96,8 +109,9 @@ def _build_user_prompt(
     question: str,
     analysis: AnalysisResult,
     history: Sequence[ChatMessage] | None = None,
+    extra_context: dict[str, Any] | None = None,
 ) -> str:
-    """Arma el mensaje final combinando datos JSON, historial y pregunta."""
+    """Arma el mensaje final combinando datos JSON, OWID, historial y duda."""
     context_json = json.dumps(
         analysis.to_context_dict(),
         ensure_ascii=False,
@@ -107,6 +121,16 @@ def _build_user_prompt(
         "Datos calculados por Python (usa solo esta informacion):",
         context_json,
     ]
+
+    # Si llegan datos extra del dataset OWID, los agregamos en otro bloque.
+    if extra_context:
+        extra_json = json.dumps(
+            extra_context,
+            ensure_ascii=False,
+            indent=2,
+        )
+        sections.append("Datos complementarios del dataset OWID:")
+        sections.append(extra_json)
 
     history_text = _format_history(history)
     if history_text:
@@ -213,18 +237,24 @@ class GeminiService:
         question: str,
         analysis: AnalysisResult,
         history: Sequence[ChatMessage] | None = None,
+        extra_context: dict[str, Any] | None = None,
     ) -> GeminiResponse:
-        """Envia una pregunta y el contexto del analisis a Gemini."""
+        """Envia una pregunta, el analisis y datos OWID opcionales a Gemini."""
         cleaned_question = _validate_question(question)
         if not isinstance(analysis, AnalysisResult):
             raise InvalidParameterError(
                 "El analisis debe ser una instancia de AnalysisResult."
+            )
+        if extra_context is not None and not isinstance(extra_context, dict):
+            raise InvalidParameterError(
+                "extra_context debe ser un diccionario."
             )
 
         prompt = _build_user_prompt(
             question=cleaned_question,
             analysis=analysis,
             history=history,
+            extra_context=extra_context,
         )
         config = genai_types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
@@ -250,11 +280,16 @@ class GeminiService:
             end_year=analysis.end_year,
         )
 
-    def summarize_analysis(self, analysis: AnalysisResult) -> GeminiResponse:
+    def summarize_analysis(
+        self,
+        analysis: AnalysisResult,
+        extra_context: dict[str, Any] | None = None,
+    ) -> GeminiResponse:
         """Genera una interpretacion inicial automatica del analisis."""
         return self.ask(
             question=DEFAULT_SUMMARY_QUESTION,
             analysis=analysis,
+            extra_context=extra_context,
         )
 
     def _generate_content(

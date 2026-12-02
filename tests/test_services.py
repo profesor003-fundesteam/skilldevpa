@@ -98,6 +98,20 @@ class TestOwidService:
         assert pd.isna(all_rows.loc[1, "co2"])
         assert non_null["year"].tolist() == [2020, 2022]
 
+    def test_lists_available_years_for_country(self, tmp_path: Path) -> None:
+        csv_path = tmp_path / "owid.csv"
+        csv_path.write_text(SAMPLE_OWID_CSV, encoding="utf-8")
+
+        service = OwidService(data_path=csv_path)
+        assert service.get_available_years("pan") == [2019, 2020, 2022]
+        assert service.get_available_years("pan", require_co2=False) == [
+            2019,
+            2020,
+            2021,
+            2022,
+        ]
+        assert service.get_available_years("ZZZ") == []
+
     def test_raises_when_file_is_missing(self, tmp_path: Path) -> None:
         service = OwidService(data_path=tmp_path / "missing.csv")
         with pytest.raises(DataSourceError):

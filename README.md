@@ -41,7 +41,10 @@ skilldevpa/
 ├── data/
 │   ├── .gitkeep
 │   └── owid_co2.csv       # Dataset base de emisiones de OWID
-├── frontend/              # Interfaz Streamlit (Fase 5)
+├── frontend/              # Interfaz Streamlit y chatbot (Fase 5)
+│   ├── charts.py          # Graficas interactivas con Plotly
+│   ├── dashboard.py       # Aplicacion principal con chatbot Gemini + OWID
+│   └── ui_helpers.py      # Formateo legible y contexto OWID para el chat
 ├── tests/                 # Pruebas automatizadas con pytest
 ├── .env.example           # Plantilla de variables de entorno (sin secretos)
 ├── .gitignore
@@ -129,7 +132,13 @@ python -m app.main
 Validar estilo PEP 8 y reglas de análisis estático con Ruff:
 
 ```powershell
-ruff check app tests
+ruff check app frontend tests
+```
+
+Ejecutar la interfaz gráfica interactiva con Streamlit (Fase 5):
+
+```powershell
+streamlit run frontend/dashboard.py
 ```
 
 Ejecutar la suite de pruebas:
@@ -174,7 +183,7 @@ print(response.answer)
 - [x] **Fase 2:** Integración del dataset OWID, cliente de la API del Banco Mundial y servicio de unificación con cobertura temporal.
 - [x] **Fase 3:** Motor de análisis (variaciones porcentuales, intensidad de carbono, desacoplamiento y clasificación).
 - [x] **Fase 4:** Integración con Gemini API (`google-genai`).
-- [ ] **Fase 5:** Interfaz gráfica interactiva con Streamlit.
+- [x] **Fase 5:** Interfaz gráfica interactiva con Streamlit, gráficas Plotly y chatbot Gemini + OWID.
 - [ ] **Fase 6:** API REST desacoplada con FastAPI.
 - [ ] **Fase 7:** Validación integral, cobertura de pruebas y documentación final.
 

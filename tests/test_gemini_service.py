@@ -22,6 +22,7 @@ from app.services.gemini_service import (
     DEFAULT_SUMMARY_QUESTION,
     MAX_HISTORY_MESSAGES,
     MAX_QUESTION_LENGTH,
+    OUT_OF_SCOPE_MESSAGE,
     SYSTEM_INSTRUCTION,
     GeminiService,
 )
@@ -116,6 +117,7 @@ class TestGeminiServiceQueries:
         assert "desacoplamiento_relativo" in call_kwargs["contents"]
         assert "¿Existe desacoplamiento en Panama?" in call_kwargs["contents"]
         assert call_kwargs["config"].system_instruction == SYSTEM_INSTRUCTION
+        assert OUT_OF_SCOPE_MESSAGE in SYSTEM_INSTRUCTION
 
     def test_ask_includes_only_recent_history(self) -> None:
         client = _mock_client("Respuesta con historial.")
@@ -149,6 +151,37 @@ class TestGeminiServiceQueries:
         assert result.answer == "Resumen claro del analisis."
         prompt = client.models.generate_content.call_args.kwargs["contents"]
         assert DEFAULT_SUMMARY_QUESTION in prompt
+
+    def test_ask_includes_extra_owid_context(self) -> None:
+        # Verifica que los datos extra del dataset OWID lleguen en el prompt.
+        client = _mock_client("El CO2 per capita fue 2.46 toneladas.")
+        service = GeminiService(client=client)
+        analysis = _sample_analysis()
+        owid_extra = {
+            "co2_per_capita_end": 2.46,
+            "population_end": 4400775,
+        }
+
+        result = service.ask(
+            question="¿Cual fue el CO2 per capita al final?",
+            analysis=analysis,
+            extra_context=owid_extra,
+        )
+
+        assert result.answer == "El CO2 per capita fue 2.46 toneladas."
+        prompt = client.models.generate_content.call_args.kwargs["contents"]
+        assert "Datos complementarios del dataset OWID:" in prompt
+        assert '"co2_per_capita_end": 2.46' in prompt
+        assert '"population_end": 4400775' in prompt
+
+    def test_rejects_non_dict_extra_context(self) -> None:
+        service = GeminiService(client=_mock_client())
+        with pytest.raises(InvalidParameterError):
+            service.ask(
+                "Pregunta valida",
+                _sample_analysis(),
+                extra_context="texto-invalido",  # type: ignore[arg-type]
+            )
 
 
 class TestGeminiServiceValidationAndErrors:
