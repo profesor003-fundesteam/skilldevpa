@@ -11,12 +11,14 @@ from app.services.analysis_service import (
     classify_trend,
 )
 from app.services.data_integration_service import DataIntegrationService
+from app.services.gemini_service import GeminiService
 from app.services.owid_service import OwidService
 from app.services.worldbank_service import WorldBankService
 
 __all__ = [
     "AnalysisResult",
     "DataIntegrationService",
+    "GeminiService",
     "OwidService",
     "WorldBankService",
     "analyze_comparable_dataset",

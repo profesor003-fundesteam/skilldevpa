@@ -34,7 +34,8 @@ skilldevpa/
 │   │   ├── owid_service.py             # Carga, limpieza y descarga de OWID
 │   │   ├── worldbank_service.py        # Cliente API v2 del Banco Mundial
 │   │   ├── data_integration_service.py # Cruce por ISO3/año y cobertura
-│   │   └── analysis_service.py         # Variaciones, intensidad y tendencias
+│   │   ├── analysis_service.py         # Variaciones, intensidad y tendencias
+│   │   └── gemini_service.py           # Interpretacion en lenguaje natural
 │   └── utils/
 │       └── helpers.py     # Validación de ISO3, años, URLs HTTPS y rutas
 ├── data/
@@ -139,12 +140,40 @@ pytest
 
 ---
 
+## Ejemplo rapido de uso con Gemini (Fase 4)
+
+Con `GEMINI_API_KEY` configurada en `.env` y el entorno virtual activo:
+
+```python
+from app.config import Settings
+from app.services import (
+    DataIntegrationService,
+    GeminiService,
+    analyze_comparable_dataset,
+)
+
+settings = Settings.from_env()
+dataset = DataIntegrationService.from_settings(settings).get_comparable_dataset(
+    "PAN", 2000, 2022
+)
+analysis = analyze_comparable_dataset(dataset)
+
+gemini = GeminiService.from_settings(settings)
+response = gemini.ask(
+    "¿Que ocurrio con el PIB y las emisiones de Panama?",
+    analysis,
+)
+print(response.answer)
+```
+
+---
+
 ## Estado de implementación por fases
 
 - [x] **Fase 1:** Preparación del entorno, estructura modular, configuración segura y documentación base.
 - [x] **Fase 2:** Integración del dataset OWID, cliente de la API del Banco Mundial y servicio de unificación con cobertura temporal.
 - [x] **Fase 3:** Motor de análisis (variaciones porcentuales, intensidad de carbono, desacoplamiento y clasificación).
-- [ ] **Fase 4:** Integración con Gemini API (`google-genai`).
+- [x] **Fase 4:** Integración con Gemini API (`google-genai`).
 - [ ] **Fase 5:** Interfaz gráfica interactiva con Streamlit.
 - [ ] **Fase 6:** API REST desacoplada con FastAPI.
 - [ ] **Fase 7:** Validación integral, cobertura de pruebas y documentación final.

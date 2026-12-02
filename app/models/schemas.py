@@ -121,3 +121,34 @@ class AnalysisResult:
             },
             "units": dict(self.units),
         }
+
+
+# Representa un mensaje del chat para guardar el historial de preguntas.
+@dataclass(frozen=True)
+class ChatMessage:
+    """Turno simple de conversacion entre el usuario y el asistente."""
+
+    role: str
+    content: str
+
+
+# Respuesta estructurada que devuelve el servicio de Gemini.
+@dataclass(frozen=True)
+class GeminiResponse:
+    """Respuesta generada por Gemini sobre un resultado de analisis."""
+
+    answer: str
+    model: str
+    country_code: str
+    start_year: int
+    end_year: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convierte la respuesta en un diccionario listo para JSON o API."""
+        return {
+            "answer": self.answer,
+            "model": self.model,
+            "country_code": self.country_code,
+            "start_year": self.start_year,
+            "end_year": self.end_year,
+        }
