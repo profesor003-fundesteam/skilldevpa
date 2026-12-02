@@ -30,10 +30,11 @@ skilldevpa/
 │   ├── api/               # Capa REST (Fase 6 - FastAPI)
 │   ├── models/
 │   │   └── schemas.py     # Contratos de datos entre capas
-│   ├── services/          # Servicios de datos e integraciones
+│   ├── services/          # Servicios de datos, analisis e integraciones
 │   │   ├── owid_service.py             # Carga, limpieza y descarga de OWID
 │   │   ├── worldbank_service.py        # Cliente API v2 del Banco Mundial
-│   │   └── data_integration_service.py # Cruce por ISO3/año y cobertura
+│   │   ├── data_integration_service.py # Cruce por ISO3/año y cobertura
+│   │   └── analysis_service.py         # Variaciones, intensidad y tendencias
 │   └── utils/
 │       └── helpers.py     # Validación de ISO3, años, URLs HTTPS y rutas
 ├── data/
@@ -142,7 +143,7 @@ pytest
 
 - [x] **Fase 1:** Preparación del entorno, estructura modular, configuración segura y documentación base.
 - [x] **Fase 2:** Integración del dataset OWID, cliente de la API del Banco Mundial y servicio de unificación con cobertura temporal.
-- [ ] **Fase 3:** Motor de análisis (variaciones porcentuales, intensidad de carbono y clasificación).
+- [x] **Fase 3:** Motor de análisis (variaciones porcentuales, intensidad de carbono, desacoplamiento y clasificación).
 - [ ] **Fase 4:** Integración con Gemini API (`google-genai`).
 - [ ] **Fase 5:** Interfaz gráfica interactiva con Streamlit.
 - [ ] **Fase 6:** API REST desacoplada con FastAPI.

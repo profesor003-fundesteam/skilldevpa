@@ -21,8 +21,10 @@ dist/
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 *.pem
 *.key
+*.secret
 
 # Pruebas, cobertura y linters
 .pytest_cache/
