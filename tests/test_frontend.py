@@ -4,16 +4,30 @@ from __future__ import annotations
 
 import json
 import math
+from typing import Any
+from unittest.mock import MagicMock
 
 import pandas as pd
 import plotly.graph_objects as go
+import pytest
+import requests
 
-from app.models.schemas import ComparableDataset, SourceCoverage
+from app.exceptions import (
+    ExternalAPIError,
+    GeminiServiceError,
+    InvalidParameterError,
+)
+from app.models.schemas import (
+    ChatMessage,
+    ComparableDataset,
+    SourceCoverage,
+)
 from app.services.analysis_service import (
     analyze_comparable_dataset,
     analyze_period,
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
+from frontend.api_client import EcoEconomyApiClient
 from frontend.charts import (
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
@@ -227,3 +241,138 @@ class TestPlotlyCharts:
         )
         no_col_fig = build_owid_per_capita_chart(no_col_ds)
         assert len(no_col_fig.data) == 0
+
+
+def _mock_api_response(
+    payload: Any,
+    status_code: int = 200,
+) -> MagicMock:
+    """Construye una respuesta HTTP simulada del servidor FastAPI."""
+    response = MagicMock(spec=requests.Response)
+    response.status_code = status_code
+    response.json.return_value = payload
+    return response
+
+
+class TestEcoEconomyApiClient:
+    """Pruebas del cliente HTTP que conecta Streamlit con FastAPI."""
+
+    def test_reads_health_countries_years_and_analysis(self) -> None:
+        mock_session = MagicMock(spec=requests.Session)
+        mock_session.request.side_effect = [
+            _mock_api_response(
+                {
+                    "status": "ok",
+                    "gemini_configured": True,
+                    "gemini_model": "gemini-2.5-flash",
+                }
+            ),
+            _mock_api_response(
+                {
+                    "total": 1,
+                    "countries": [{"iso_code": "PAN", "country": "Panama"}],
+                }
+            ),
+            _mock_api_response({"iso_code": "PAN", "years": [2020, 2022]}),
+            _mock_api_response(
+                {
+                    "country_code": "PAN",
+                    "country": "Panama",
+                    "period": {"start_year": 2020, "end_year": 2022},
+                    "indicators": {
+                        "gdp_start": 54_000_000_000.0,
+                        "gdp_end": 67_400_000_000.0,
+                        "gdp_variation_pct": 24.81,
+                        "co2_start": 8.46,
+                        "co2_end": 10.83,
+                        "co2_variation_pct": 28.01,
+                        "carbon_intensity_start": 1.56e-10,
+                        "carbon_intensity_end": 1.60e-10,
+                        "carbon_intensity_variation_pct": 2.56,
+                    },
+                    "trends": {
+                        "gdp_trend": "aumenta",
+                        "co2_trend": "aumenta",
+                        "tolerance_pct": 1.0,
+                    },
+                    "classification": "Crecimiento con mayores emisiones",
+                    "decoupling_status": "sin_desacoplamiento",
+                    "coverage": {
+                        "owid_years": [2020, 2022],
+                        "comparable_years": [2020, 2022],
+                        "missing_years": [2021],
+                    },
+                    "units": {"co2": "million_tonnes_co2"},
+                    "series": [
+                        {
+                            "year": 2020,
+                            "co2": 8.46,
+                            "co2_per_capita": 1.97,
+                            "population": 4293258,
+                            WORLDBANK_GDP_COLUMN: 54_000_000_000.0,
+                        },
+                        {
+                            "year": 2022,
+                            "co2": 10.83,
+                            "co2_per_capita": 2.46,
+                            "population": 4400775,
+                            WORLDBANK_GDP_COLUMN: 67_400_000_000.0,
+                        },
+                    ],
+                }
+            ),
+        ]
+
+        client = EcoEconomyApiClient(
+            base_url="http://127.0.0.1:8000",
+            session=mock_session,
+        )
+        assert client.get_health()["status"] == "ok"
+        assert client.get_countries() == [("PAN", "Panama (PAN)")]
+        assert client.get_country_years("PAN") == [2020, 2022]
+
+        dataset, analysis = client.get_analysis("PAN", 2020, 2022)
+        assert dataset.country == "Panama"
+        assert len(dataset.data) == 2
+        assert dataset.coverage.owid_years == (2020, 2022)
+        assert analysis.classification == "Crecimiento con mayores emisiones"
+        assert analysis.decoupling_status == "sin_desacoplamiento"
+
+    def test_send_chat_and_error_handling(self) -> None:
+        mock_session = MagicMock(spec=requests.Session)
+        mock_session.request.return_value = _mock_api_response(
+            {
+                "answer": "Respuesta desde FastAPI.",
+                "model": "gemini-2.5-flash",
+                "country_code": "PAN",
+                "start_year": 2020,
+                "end_year": 2022,
+            }
+        )
+        client = EcoEconomyApiClient(session=mock_session)
+
+        resp = client.send_chat(
+            country_code="PAN",
+            start_year=2020,
+            end_year=2022,
+            question="¿Hubo desacoplamiento?",
+            history=[ChatMessage(role="user", content="Hola")],
+        )
+        assert resp.answer == "Respuesta desde FastAPI."
+
+        # Error HTTP del endpoint /chat debe traducirse a GeminiServiceError.
+        mock_session.request.return_value = _mock_api_response(
+            {"detail": "Cuota alcanzada"},
+            status_code=502,
+        )
+        with pytest.raises(GeminiServiceError, match="Cuota alcanzada"):
+            client.send_chat("PAN", 2020, 2022, "¿Hubo desacoplamiento?")
+
+        # Error de conexion cuando FastAPI no esta encendido.
+        mock_session.request.side_effect = requests.ConnectionError("refused")
+        with pytest.raises(ExternalAPIError, match="uvicorn"):
+            client.get_health()
+
+        # URL invalida en el constructor.
+        with pytest.raises(InvalidParameterError):
+            EcoEconomyApiClient(base_url="ftp://invalido")
