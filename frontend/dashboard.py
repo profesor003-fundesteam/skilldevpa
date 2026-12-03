@@ -1,4 +1,4 @@
-"""Interfaz grafica interactiva con Streamlit y chatbot Gemini + OWID."""
+"""Interfaz grafica Streamlit conectada a la API REST de FastAPI."""
 
 from __future__ import annotations
 
@@ -13,25 +13,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.config import Settings  # noqa: E402
-from app.exceptions import (  # noqa: E402
-    ConfigurationError,
-    EcoEconomyError,
-    GeminiServiceError,
-)
+from app.exceptions import EcoEconomyError, GeminiServiceError  # noqa: E402
 from app.models.schemas import (  # noqa: E402
     AnalysisResult,
     ChatMessage,
     ComparableDataset,
 )
-from app.services import (  # noqa: E402
-    DataIntegrationService,
-    GeminiService,
-    OwidService,
-    WorldBankService,
-    analyze_comparable_dataset,
-)
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
+from frontend.api_client import EcoEconomyApiClient  # noqa: E402
 from frontend.charts import (  # noqa: E402
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
@@ -40,7 +29,6 @@ from frontend.charts import (  # noqa: E402
 from frontend.ui_helpers import (  # noqa: E402
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
-    build_owid_context,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -55,69 +43,27 @@ MAX_CHAT_INPUT_CHARS = 100
 
 
 @st.cache_resource
-def get_settings() -> Settings:
-    """Carga una sola vez la configuracion validada desde .env."""
-    return Settings.from_env()
+def get_api_client() -> EcoEconomyApiClient:
+    """Crea una sola vez el cliente HTTP hacia el servidor FastAPI."""
+    return EcoEconomyApiClient.from_env()
 
 
-@st.cache_resource
-def get_owid_service() -> OwidService:
-    """Mantiene en memoria el servicio OWID para evitar releer el CSV."""
-    settings = get_settings()
-    return OwidService(
-        data_path=settings.owid_data_path,
-        data_url=settings.owid_data_url,
-        timeout_seconds=settings.http_timeout_seconds,
-    )
-
-
-@st.cache_resource
-def get_integration_service() -> DataIntegrationService:
-    """Reutiliza los servicios OWID y Banco Mundial entre recargas."""
-    settings = get_settings()
-    wb_service = WorldBankService(
-        base_url=settings.worldbank_api_base_url,
-        indicator=settings.worldbank_gdp_indicator,
-        timeout_seconds=settings.http_timeout_seconds,
-        max_retries=settings.http_max_retries,
-    )
-    return DataIntegrationService(
-        owid_service=get_owid_service(),
-        worldbank_service=wb_service,
-    )
-
-
-@st.cache_resource
-def get_gemini_service(
-    api_key: str,
-    model: str,
-    timeout_seconds: int,
-) -> GeminiService:
-    """Crea y reutiliza una instancia de GeminiService."""
-    return GeminiService(
-        api_key=api_key,
-        model=model,
-        timeout_seconds=timeout_seconds,
-    )
+@st.cache_data(ttl=60)
+def load_api_health() -> dict[str, Any]:
+    """Consulta el estado del backend FastAPI mediante GET /health."""
+    return get_api_client().get_health()
 
 
 @st.cache_data(ttl=3600)
 def load_country_options() -> list[tuple[str, str]]:
-    """Devuelve pares (iso_code, etiqueta) ordenados para el selector."""
-    countries = get_owid_service().get_available_countries()
-    return [
-        (item.iso_code, f"{item.country} ({item.iso_code})")
-        for item in countries
-    ]
+    """Obtiene el catalogo de paises desde GET /countries."""
+    return get_api_client().get_countries()
 
 
 @st.cache_data(ttl=3600)
 def load_available_years(iso_code: str) -> list[int]:
-    """Devuelve solo los anos con emisiones validas en OWID para el pais."""
-    return get_owid_service().get_available_years(
-        iso_code=iso_code,
-        require_co2=True,
-    )
+    """Obtiene los anos reales del pais desde GET /countries/{iso}/years."""
+    return get_api_client().get_country_years(iso_code)
 
 
 @st.cache_data(ttl=1800)
@@ -127,23 +73,15 @@ def load_analysis_bundle(
     end_year: int,
     tolerance_pct: float,
     only_comparable_years: bool,
-) -> tuple[ComparableDataset, AnalysisResult, dict[str, Any]]:
-    """Obtiene dataset, ejecuta el analisis y arma el contexto OWID."""
-    integrator = get_integration_service()
-    dataset = integrator.get_comparable_dataset(
+) -> tuple[ComparableDataset, AnalysisResult]:
+    """Consulta GET /analysis/{iso} en FastAPI y devuelve los modelos."""
+    return get_api_client().get_analysis(
         iso_code=iso_code,
         start_year=start_year,
         end_year=end_year,
+        tolerance_pct=tolerance_pct,
         only_comparable_years=only_comparable_years,
     )
-    analysis = analyze_comparable_dataset(
-        dataset=dataset,
-        start_year=start_year,
-        end_year=end_year,
-        tolerance_pct=tolerance_pct,
-    )
-    owid_context = build_owid_context(dataset)
-    return dataset, analysis, owid_context
 
 
 def _sync_chat_context(context_key: tuple[str, int, int, float]) -> None:
@@ -156,7 +94,8 @@ def _sync_chat_context(context_key: tuple[str, int, int, float]) -> None:
 
 def _render_sidebar(
     country_options: list[tuple[str, str]],
-    settings: Settings,
+    health: dict[str, Any],
+    api_base_url: str,
 ) -> dict[str, Any] | None:
     """Dibuja los controles de consulta no editables en la barra lateral."""
     st.sidebar.header("Parámetros de consulta")
@@ -164,7 +103,7 @@ def _render_sidebar(
     labels = [label for _, label in country_options]
     iso_by_label = {label: iso for iso, label in country_options}
 
-    # Preseleccionamos Panama si existe en el catalogo local.
+    # Preseleccionamos Panama si existe en el catalogo.
     default_idx = 0
     for idx, (iso, _) in enumerate(country_options):
         if iso == DEFAULT_COUNTRY_ISO:
@@ -181,7 +120,7 @@ def _render_sidebar(
     )
     selected_iso = iso_by_label[selected_label]
 
-    # Solo mostramos los anos reales que existen en OWID para este pais.
+    # Solo mostramos los anos reales que devuelve la API para este pais.
     available_years = load_available_years(selected_iso)
     if not available_years:
         st.sidebar.warning(
@@ -257,9 +196,10 @@ def _render_sidebar(
     )
 
     st.sidebar.divider()
-    st.sidebar.caption(f"Modelo Gemini: {settings.gemini_model}")
-    if settings.gemini_api_key:
-        st.sidebar.success("Gemini API: configurada")
+    st.sidebar.caption(f"Backend FastAPI: {api_base_url}")
+    st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
+    if health.get("gemini_configured"):
+        st.sidebar.success("API y Gemini: listos")
     else:
         st.sidebar.warning("Gemini API: falta GEMINI_API_KEY en .env")
 
@@ -382,15 +322,13 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
 def _process_chat_question(
     question: str,
     analysis: AnalysisResult,
-    owid_context: dict[str, Any],
-    settings: Settings,
 ) -> None:
-    """Envia la pregunta a Gemini y guarda el turno en session_state."""
+    """Envia la pregunta al endpoint POST /chat de FastAPI."""
     cleaned_question = question.strip()
     if not cleaned_question:
         return
 
-    # Doble validacion del limite de 100 caracteres por seguridad.
+    # Doble validacion del limite de 100 caracteres antes de llamar la API.
     if len(cleaned_question) > MAX_CHAT_INPUT_CHARS:
         st.warning(
             f"La pregunta no puede superar {MAX_CHAT_INPUT_CHARS} caracteres."
@@ -405,20 +343,17 @@ def _process_chat_question(
 
     messages.append({"role": "user", "content": cleaned_question})
     try:
-        gemini = get_gemini_service(
-            api_key=settings.gemini_api_key,
-            model=settings.gemini_model,
-            timeout_seconds=settings.http_timeout_seconds,
-        )
-        with st.spinner("Consultando a Gemini con los datos de OWID..."):
-            response = gemini.ask(
+        with st.spinner("Consultando la API FastAPI y Gemini..."):
+            response = get_api_client().send_chat(
+                country_code=analysis.country_code,
+                start_year=analysis.start_year,
+                end_year=analysis.end_year,
                 question=cleaned_question,
-                analysis=analysis,
+                tolerance_pct=analysis.tolerance_pct,
                 history=history,
-                extra_context=owid_context,
             )
         messages.append({"role": "assistant", "content": response.answer})
-    except (ConfigurationError, GeminiServiceError, EcoEconomyError) as exc:
+    except (GeminiServiceError, EcoEconomyError) as exc:
         messages.append(
             {
                 "role": "assistant",
@@ -449,8 +384,7 @@ def _apply_clean_styles() -> None:
 
 def _render_chatbot_tab(
     analysis: AnalysisResult,
-    owid_context: dict[str, Any],
-    settings: Settings,
+    gemini_configured: bool,
 ) -> None:
     """Renderiza el chatbot en un diseno limpio de dos columnas."""
     country_name = analysis.country or analysis.country_code
@@ -467,10 +401,10 @@ def _render_chatbot_tab(
         f"{analysis.start_year} - {analysis.end_year} | {decoupling_label}"
     )
 
-    if not settings.gemini_api_key:
+    if not gemini_configured:
         st.warning(
             "Para activar el chatbot, agrega tu GEMINI_API_KEY en el archivo "
-            ".env y recarga la página."
+            ".env, reinicia FastAPI y recarga esta página."
         )
         return
 
@@ -498,17 +432,12 @@ def _render_chatbot_tab(
     with col_chat:
         chat_box = st.container(height=430, border=True)
 
-        # Si hay una pregunta pendiente desde los botones, la procesamos aqui.
+        # Procesamos la pregunta pendiente dentro del area del chat.
         pending = st.session_state.get("pending_prompt")
         if pending:
             st.session_state["pending_prompt"] = None
             with chat_box:
-                _process_chat_question(
-                    question=pending,
-                    analysis=analysis,
-                    owid_context=owid_context,
-                    settings=settings,
-                )
+                _process_chat_question(question=pending, analysis=analysis)
 
         with chat_box:
             messages = st.session_state["chat_messages"]
@@ -577,17 +506,22 @@ def main() -> None:
     )
 
     try:
-        settings = get_settings()
+        client = get_api_client()
+        health = load_api_health()
         country_options = load_country_options()
     except EcoEconomyError as exc:
-        st.error(f"Error al iniciar la aplicación: {exc}")
+        st.error(f"No se pudo conectar con el backend FastAPI: {exc}")
+        st.info(
+            "Ejecuta primero el servidor en otra terminal:\n\n"
+            "`uvicorn app.api.app:app --reload`"
+        )
         return
 
     if not country_options:
-        st.error("No se encontraron países válidos en el dataset OWID.")
+        st.error("La API no devolvió países disponibles en el dataset OWID.")
         return
 
-    params = _render_sidebar(country_options, settings)
+    params = _render_sidebar(country_options, health, client.base_url)
     if params is None:
         return
 
@@ -600,8 +534,8 @@ def main() -> None:
     _sync_chat_context(context_key)
 
     try:
-        with st.spinner("Cargando datos de OWID y Banco Mundial..."):
-            dataset, analysis, owid_context = load_analysis_bundle(
+        with st.spinner("Consultando datos desde la API FastAPI..."):
+            dataset, analysis = load_analysis_bundle(
                 iso_code=params["iso_code"],
                 start_year=params["start_year"],
                 end_year=params["end_year"],
@@ -609,7 +543,7 @@ def main() -> None:
                 only_comparable_years=params["only_comparable_years"],
             )
     except EcoEconomyError as exc:
-        st.error(f"No se pudieron obtener los datos: {exc}")
+        st.error(f"No se pudieron obtener los datos desde la API: {exc}")
         return
 
     tab_overview, tab_data, tab_chat = st.tabs(
@@ -625,7 +559,10 @@ def main() -> None:
     with tab_data:
         _render_data_tab(dataset)
     with tab_chat:
-        _render_chatbot_tab(analysis, owid_context, settings)
+        _render_chatbot_tab(
+            analysis=analysis,
+            gemini_configured=bool(health.get("gemini_configured")),
+        )
 
 
 if __name__ == "__main__":
