@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
 import requests
 
+from app.config import Settings
 from app.exceptions import (
     ExternalAPIError,
     GeminiServiceError,
@@ -20,6 +22,8 @@ from app.exceptions import (
 from app.models.schemas import (
     ChatMessage,
     ComparableDataset,
+    CountryInfo,
+    GeminiResponse,
     SourceCoverage,
 )
 from app.services.analysis_service import (
@@ -32,6 +36,11 @@ from frontend.charts import (
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
+)
+from frontend.local_client import (
+    LocalEcoEconomyClient,
+    create_backend_client,
+    sync_streamlit_secrets_to_env,
 )
 from frontend.ui_helpers import (
     SUGGESTED_QUESTIONS,
@@ -412,3 +421,139 @@ class TestEcoEconomyApiClient:
         finally:
             local_client.close()
             remote_client.close()
+
+
+class TestLocalBackendClient:
+    """Pruebas del cliente en memoria y selector automatico de backend."""
+
+    def test_sync_streamlit_secrets_only_sets_missing_allowed_keys(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setenv("GEMINI_MODEL", "existing-model")
+
+        sync_streamlit_secrets_to_env(
+            secrets={
+                "GEMINI_API_KEY": "secret-from-streamlit",
+                "GEMINI_MODEL": "ignored-override",
+                "UNRELATED_KEY": "should-not-be-copied",
+            }
+        )
+
+        assert (
+            Settings.from_env().gemini_api_key == "secret-from-streamlit"
+        )
+        assert Settings.from_env().gemini_model == "existing-model"
+
+    def test_local_client_executes_health_data_and_chat(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        csv_path = tmp_path / "owid_co2.csv"
+        csv_path.write_text("country,iso_code,year,co2\n", encoding="utf-8")
+        settings = Settings(
+            base_dir=tmp_path,
+            owid_data_path=csv_path,
+            owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
+            worldbank_api_base_url="https://api.worldbank.org/v2",
+            worldbank_gdp_indicator="NY.GDP.MKTP.KD",
+            gemini_model="gemini-2.5-flash",
+            http_timeout_seconds=30,
+            http_max_retries=2,
+            log_level="INFO",
+            gemini_api_key="test-key",
+        )
+        mock_owid = MagicMock()
+        mock_owid.get_available_countries.return_value = [
+            CountryInfo(iso_code="PAN", country="Panama")
+        ]
+        mock_owid.get_available_years.return_value = [2015, 2018]
+
+        mock_integration = MagicMock()
+        mock_integration.get_comparable_dataset.return_value = (
+            _sample_dataset(num_years=4)
+        )
+
+        client = LocalEcoEconomyClient(
+            settings=settings,
+            owid_service=mock_owid,
+            integration_service=mock_integration,
+        )
+
+        health = client.get_health()
+        assert health["status"] == "ok"
+        assert health["owid_dataset_available"] is True
+        assert health["gemini_configured"] is True
+        assert client.get_countries() == [("PAN", "Panama (PAN)")]
+        assert client.get_country_years("pan") == [2015, 2018]
+
+        dataset, analysis = client.get_analysis("PAN", 2015, 2018)
+        assert dataset.country == "Panama"
+        assert analysis.country_code == "PAN"
+
+        fake_gemini = MagicMock()
+        fake_gemini.ask.return_value = GeminiResponse(
+            answer="Respuesta en modo directo.",
+            model="gemini-2.5-flash",
+            country_code="PAN",
+            start_year=2015,
+            end_year=2018,
+        )
+        with patch(
+            "frontend.local_client.GeminiService.from_settings",
+            return_value=fake_gemini,
+        ):
+            chat_resp = client.send_chat("PAN", 2015, 2018, "¿Resumen?")
+        assert chat_resp.answer == "Respuesta en modo directo."
+        fake_gemini.close.assert_called_once()
+        client.close()
+
+    def test_create_backend_client_respects_mode_and_auto_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        empty_env = tmp_path / ".env"
+
+        monkeypatch.setenv("BACKEND_MODE", "local")
+        local_client = create_backend_client(env_file=empty_env)
+        try:
+            assert isinstance(local_client, LocalEcoEconomyClient)
+        finally:
+            local_client.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "api")
+        monkeypatch.setenv("API_BASE_URL", "http://127.0.0.1:8000")
+        api_client = create_backend_client(env_file=empty_env)
+        try:
+            assert isinstance(api_client, EcoEconomyApiClient)
+        finally:
+            api_client.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "auto")
+        with patch.object(
+            EcoEconomyApiClient,
+            "is_available",
+            return_value=True,
+        ):
+            auto_api = create_backend_client(env_file=empty_env)
+            try:
+                assert isinstance(auto_api, EcoEconomyApiClient)
+            finally:
+                auto_api.close()
+
+        with patch.object(
+            EcoEconomyApiClient,
+            "is_available",
+            return_value=False,
+        ):
+            auto_local = create_backend_client(env_file=empty_env)
+            try:
+                assert isinstance(auto_local, LocalEcoEconomyClient)
+            finally:
+                auto_local.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "invalido")
+        with pytest.raises(InvalidParameterError):
+            create_backend_client(env_file=empty_env)
