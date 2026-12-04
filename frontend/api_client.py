@@ -144,6 +144,23 @@ class EcoEconomyApiClient:
         """URL base del servidor FastAPI configurado."""
         return self._base_url
 
+    @property
+    def backend_label(self) -> str:
+        """Etiqueta legible del backend HTTP para mostrar en la interfaz."""
+        return f"FastAPI ({self._base_url})"
+
+    def is_available(self, timeout_seconds: float = 1.5) -> bool:
+        """Verifica rapidamente si el servidor FastAPI responde en /health."""
+        try:
+            response = self._session.request(
+                method="GET",
+                url=f"{self._base_url}/health",
+                timeout=timeout_seconds,
+            )
+            return response.status_code == 200
+        except requests.RequestException:
+            return False
+
     def close(self) -> None:
         """Cierra la sesion HTTP interna si fue creada por el cliente."""
         if self._owns_session:

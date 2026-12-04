@@ -19,11 +19,15 @@ from app.models.schemas import (  # noqa: E402
     ComparableDataset,
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
-from frontend.api_client import EcoEconomyApiClient  # noqa: E402
 from frontend.charts import (  # noqa: E402
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
+)
+from frontend.local_client import (  # noqa: E402
+    BackendClient,
+    create_backend_client,
+    sync_streamlit_secrets_to_env,
 )
 from frontend.ui_helpers import (  # noqa: E402
     SUGGESTED_QUESTIONS,
@@ -43,9 +47,10 @@ MAX_CHAT_INPUT_CHARS = 300
 
 
 @st.cache_resource
-def get_api_client() -> EcoEconomyApiClient:
-    """Crea una sola vez el cliente HTTP hacia el servidor FastAPI."""
-    return EcoEconomyApiClient.from_env()
+def get_api_client() -> BackendClient:
+    """Crea una sola vez el cliente backend (FastAPI local o modo directo)."""
+    sync_streamlit_secrets_to_env()
+    return create_backend_client()
 
 
 @st.cache_data(ttl=60)
@@ -196,12 +201,14 @@ def _render_sidebar(
     )
 
     st.sidebar.divider()
-    st.sidebar.caption(f"Backend FastAPI: {api_base_url}")
+    st.sidebar.caption(f"Backend: {api_base_url}")
     st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
     if health.get("gemini_configured"):
-        st.sidebar.success("API y Gemini: listos")
+        st.sidebar.success("Backend y Gemini: listos")
     else:
-        st.sidebar.warning("Gemini API: falta GEMINI_API_KEY en .env")
+        st.sidebar.warning(
+            "Gemini API: falta GEMINI_API_KEY en .env o Secrets"
+        )
 
     return {
         "iso_code": selected_iso,
@@ -339,7 +346,7 @@ def _process_chat_question(
     history = build_valid_chat_history(messages)
 
     try:
-        with st.spinner("Consultando la API FastAPI y Gemini..."):
+        with st.spinner("Consultando a Gemini con los datos del análisis..."):
             response = get_api_client().send_chat(
                 country_code=analysis.country_code,
                 start_year=analysis.start_year,
@@ -409,7 +416,8 @@ def _render_chatbot_tab(
     if not gemini_configured:
         st.warning(
             "Para activar el chatbot, agrega tu GEMINI_API_KEY en el archivo "
-            ".env, reinicia FastAPI y recarga esta página."
+            ".env (en local) o en Settings -> Secrets de Streamlit Cloud, y "
+            "recarga esta página."
         )
         return
 
@@ -515,18 +523,18 @@ def main() -> None:
         health = load_api_health()
         country_options = load_country_options()
     except EcoEconomyError as exc:
-        st.error(f"No se pudo conectar con el backend FastAPI: {exc}")
+        st.error(f"No se pudo inicializar el backend: {exc}")
         st.info(
-            "Ejecuta primero el servidor en otra terminal:\n\n"
-            "`uvicorn app.api.app:app --reload`"
+            "Si usas modo FastAPI local, inicia el servidor en otra "
+            "terminal:\n\n`uvicorn app.api.app:app --reload`"
         )
         return
 
     if not country_options:
-        st.error("La API no devolvió países disponibles en el dataset OWID.")
+        st.error("No se encontraron países disponibles en el dataset OWID.")
         return
 
-    params = _render_sidebar(country_options, health, client.base_url)
+    params = _render_sidebar(country_options, health, client.backend_label)
     if params is None:
         return
 
@@ -539,7 +547,7 @@ def main() -> None:
     _sync_chat_context(context_key)
 
     try:
-        with st.spinner("Consultando datos desde la API FastAPI..."):
+        with st.spinner("Consultando datos de OWID y Banco Mundial..."):
             dataset, analysis = load_analysis_bundle(
                 iso_code=params["iso_code"],
                 start_year=params["start_year"],
