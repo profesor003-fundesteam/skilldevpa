@@ -41,6 +41,7 @@ from frontend.local_client import (
     LocalEcoEconomyClient,
     create_backend_client,
     sync_streamlit_secrets_to_env,
+    validate_session_api_key,
 )
 from frontend.ui_helpers import (
     SUGGESTED_QUESTIONS,
@@ -557,3 +558,103 @@ class TestLocalBackendClient:
         monkeypatch.setenv("BACKEND_MODE", "invalido")
         with pytest.raises(InvalidParameterError):
             create_backend_client(env_file=empty_env)
+
+    def test_session_api_key_is_validated_and_never_shared_globally(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import os
+
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+        assert (
+            validate_session_api_key("  AIzaSyDemoKey123456789  ")
+            == "AIzaSyDemoKey123456789"
+        )
+        for bad_key in ("", "short", "AIza con espacios 123", "AIzañ12345678"):
+            with pytest.raises(InvalidParameterError) as exc_info:
+                validate_session_api_key(bad_key)
+            assert bad_key not in str(exc_info.value) or bad_key == ""
+
+        csv_path = tmp_path / "owid_co2.csv"
+        csv_path.write_text("country,iso_code,year,co2\n", encoding="utf-8")
+        settings = Settings(
+            base_dir=tmp_path,
+            owid_data_path=csv_path,
+            owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
+            worldbank_api_base_url="https://api.worldbank.org/v2",
+            worldbank_gdp_indicator="NY.GDP.MKTP.KD",
+            gemini_model="gemini-2.5-flash",
+            http_timeout_seconds=30,
+            http_max_retries=2,
+            log_level="INFO",
+            gemini_api_key="",
+        )
+        mock_integration = MagicMock()
+        mock_integration.get_comparable_dataset.return_value = (
+            _sample_dataset(num_years=4)
+        )
+        client = LocalEcoEconomyClient(
+            settings=settings,
+            owid_service=MagicMock(),
+            integration_service=mock_integration,
+        )
+        assert client.supports_session_api_key is True
+
+        fake_gemini = MagicMock()
+        fake_gemini.ask.return_value = GeminiResponse(
+            answer="Respuesta privada.",
+            model="gemini-2.5-flash",
+            country_code="PAN",
+            start_year=2015,
+            end_year=2018,
+        )
+        with patch(
+            "frontend.local_client.GeminiService",
+            return_value=fake_gemini,
+        ) as mock_cls:
+            resp = client.send_chat(
+                "PAN",
+                2015,
+                2018,
+                "¿Resumen?",
+                api_key="AIzaSyPrivateSessionKey12345",
+            )
+
+        assert resp.answer == "Respuesta privada."
+        mock_cls.assert_called_once_with(
+            api_key="AIzaSyPrivateSessionKey12345",
+            model="gemini-2.5-flash",
+            timeout_seconds=30,
+        )
+        fake_gemini.close.assert_called_once()
+        # Nunca debe contaminar os.environ ni el cliente cacheado.
+        assert os.getenv("GEMINI_API_KEY") is None
+        assert client.get_health()["gemini_configured"] is False
+        client.close()
+
+    def test_http_api_client_never_transmits_session_api_key(self) -> None:
+        mock_session = MagicMock(spec=requests.Session)
+        mock_session.request.return_value = _mock_api_response(
+            {
+                "answer": "OK",
+                "model": "gemini-2.5-flash",
+                "country_code": "PAN",
+                "start_year": 2020,
+                "end_year": 2022,
+            }
+        )
+        http_client = EcoEconomyApiClient(session=mock_session)
+        assert http_client.supports_session_api_key is False
+
+        http_client.send_chat(
+            "PAN",
+            2020,
+            2022,
+            "¿Resumen?",
+            api_key="AIzaSyShouldNotBeSentOverHttp",
+        )
+        sent_json = mock_session.request.call_args.kwargs["json"]
+        assert "api_key" not in sent_json
+        assert "AIzaSyShouldNotBeSentOverHttp" not in json.dumps(sent_json)

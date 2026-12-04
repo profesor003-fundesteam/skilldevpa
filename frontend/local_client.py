@@ -36,6 +36,8 @@ from frontend.api_client import (
 logger = logging.getLogger(__name__)
 
 VALID_BACKEND_MODES = frozenset({"auto", "api", "local"})
+MIN_API_KEY_LENGTH = 10
+MAX_API_KEY_LENGTH = 200
 STREAMLIT_SECRET_KEYS: tuple[str, ...] = (
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
@@ -50,6 +52,23 @@ STREAMLIT_SECRET_KEYS: tuple[str, ...] = (
     "HTTP_MAX_RETRIES",
     "LOG_LEVEL",
 )
+
+
+def validate_session_api_key(raw_key: str) -> str:
+    """Valida el formato basico de una API key de sesion sin exponerla."""
+    if not isinstance(raw_key, str):
+        raise InvalidParameterError("La clave de Gemini API no es valida.")
+    cleaned = raw_key.strip()
+    if (
+        len(cleaned) < MIN_API_KEY_LENGTH
+        or len(cleaned) > MAX_API_KEY_LENGTH
+        or not cleaned.isascii()
+        or any(ch.isspace() for ch in cleaned)
+    ):
+        raise InvalidParameterError(
+            "Formato de clave invalido. Pega tu GEMINI_API_KEY sin espacios."
+        )
+    return cleaned
 
 
 def sync_streamlit_secrets_to_env(
@@ -130,6 +149,11 @@ class LocalEcoEconomyClient:
         """Etiqueta legible del modo de ejecucion para la barra lateral."""
         return "Directo (servicios Python)"
 
+    @property
+    def supports_session_api_key(self) -> bool:
+        """Permite usar una clave aislada en la sesion del navegador."""
+        return True
+
     def close(self) -> None:
         """Libera la sesion HTTP interna del servicio del Banco Mundial."""
         self._integration_service.close()
@@ -194,8 +218,13 @@ class LocalEcoEconomyClient:
         question: str,
         tolerance_pct: float = 1.0,
         history: Sequence[ChatMessage] | None = None,
+        api_key: str | None = None,
     ) -> GeminiResponse:
-        """Consulta directamente a GeminiService con el analisis y OWID."""
+        """Consulta directamente a GeminiService con el analisis y OWID.
+
+        Si se pasa ``api_key``, se usa solo para esta llamada sin guardarla en
+        ``os.environ`` ni en ``self._settings`` para aislar cada sesion.
+        """
         dataset = self._integration_service.get_comparable_dataset(
             iso_code=country_code,
             start_year=start_year,
@@ -209,7 +238,20 @@ class LocalEcoEconomyClient:
             tolerance_pct=tolerance_pct,
         )
         owid_context = build_owid_context(dataset, max_rows=30)
-        gemini_service = GeminiService.from_settings(self._settings)
+
+        cleaned_session_key = (
+            api_key.strip() if isinstance(api_key, str) else ""
+        )
+        if cleaned_session_key:
+            validated_key = validate_session_api_key(cleaned_session_key)
+            gemini_service = GeminiService(
+                api_key=validated_key,
+                model=self._settings.gemini_model,
+                timeout_seconds=self._settings.http_timeout_seconds,
+            )
+        else:
+            gemini_service = GeminiService.from_settings(self._settings)
+
         try:
             return gemini_service.ask(
                 question=question,

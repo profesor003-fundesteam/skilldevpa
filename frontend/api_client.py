@@ -149,6 +149,11 @@ class EcoEconomyApiClient:
         """Etiqueta legible del backend HTTP para mostrar en la interfaz."""
         return f"FastAPI ({self._base_url})"
 
+    @property
+    def supports_session_api_key(self) -> bool:
+        """Indica que las claves de sesion no se envian por HTTP."""
+        return False
+
     def is_available(self, timeout_seconds: float = 1.5) -> bool:
         """Verifica rapidamente si el servidor FastAPI responde en /health."""
         try:
@@ -276,8 +281,12 @@ class EcoEconomyApiClient:
         question: str,
         tolerance_pct: float = 1.0,
         history: Sequence[ChatMessage] | None = None,
+        api_key: str | None = None,
     ) -> GeminiResponse:
         """Envia la consulta del chatbot al endpoint POST /chat."""
+        # En modo HTTP la clave siempre vive en el servidor FastAPI, nunca
+        # se envia desde el cliente por la red.
+        _ = api_key
         history_payload = [
             {"role": item.role, "content": item.content}
             for item in (history or [])
