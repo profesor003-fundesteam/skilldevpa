@@ -544,6 +544,12 @@ def main() -> None:
             )
     except EcoEconomyError as exc:
         st.error(f"No se pudieron obtener los datos desde la API: {exc}")
+        st.caption(
+            "La API externa del Banco Mundial puede tardar unos segundos "
+            "extra en responder. Intenta nuevamente."
+        )
+        if st.button("Reintentar consulta", type="primary"):
+            st.rerun()
         return
 
     tab_overview, tab_data, tab_chat = st.tabs(
