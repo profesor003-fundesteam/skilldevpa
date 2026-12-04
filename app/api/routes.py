@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import math
-from typing import Annotated, Any
+from typing import Annotated
 
-import pandas as pd
 from fastapi import APIRouter, Depends, Query
 
 from app import __version__
@@ -25,12 +23,12 @@ from app.api.schemas import (
     HealthResponse,
 )
 from app.config import Settings
-from app.models.schemas import ChatMessage, ComparableDataset
+from app.models.schemas import ChatMessage
 from app.services.analysis_service import analyze_comparable_dataset
 from app.services.data_integration_service import DataIntegrationService
 from app.services.gemini_service import GeminiService
 from app.services.owid_service import OwidService
-from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
+from app.utils.context_builder import build_owid_context, dataset_to_series
 from app.utils.helpers import normalize_iso_code
 
 router = APIRouter()
@@ -41,63 +39,6 @@ IntegrationDep = Annotated[
     DataIntegrationService, Depends(get_integration_service)
 ]
 GeminiDep = Annotated[GeminiService, Depends(get_gemini_service)]
-
-
-def _clean_json_number(value: Any, decimals: int = 4) -> float | None:
-    """Convierte un valor de Pandas a float valido para JSON o None."""
-    if pd.isna(value):
-        return None
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(numeric):
-        return None
-    return round(numeric, decimals)
-
-
-def _dataset_to_series(
-    dataset: ComparableDataset,
-    max_rows: int | None = None,
-) -> list[dict[str, Any]]:
-    """Convierte las filas del dataset en diccionarios listos para JSON."""
-    df = dataset.data.sort_values(by="year").reset_index(drop=True)
-    if max_rows is not None and max_rows >= 2 and len(df) > max_rows:
-        step = (len(df) - 1) / (max_rows - 1)
-        indices = sorted({round(i * step) for i in range(max_rows)})
-        df = df.iloc[indices]
-
-    rows: list[dict[str, Any]] = []
-    for row in df.itertuples(index=False):
-        pop = _clean_json_number(getattr(row, "population", None), decimals=0)
-        rows.append(
-            {
-                "year": int(getattr(row, "year", 0)),
-                "co2": _clean_json_number(getattr(row, "co2", None), 3),
-                "co2_per_capita": _clean_json_number(
-                    getattr(row, "co2_per_capita", None), 3
-                ),
-                "population": int(pop) if pop is not None else None,
-                WORLDBANK_GDP_COLUMN: _clean_json_number(
-                    getattr(row, WORLDBANK_GDP_COLUMN, None), 2
-                ),
-            }
-        )
-    return rows
-
-
-def _build_chat_owid_context(dataset: ComparableDataset) -> dict[str, Any]:
-    """Arma un resumen OWID compacto para acompañar las consultas de /chat."""
-    series = _dataset_to_series(dataset, max_rows=30)
-    return {
-        "source": "Our World in Data (OWID) y Banco Mundial",
-        "country": dataset.country,
-        "iso_code": dataset.iso_code,
-        "total_comparable_years": len(dataset.coverage.comparable_years),
-        "missing_years": list(dataset.coverage.missing_years),
-        "annual_series": series,
-        "units": dict(dataset.units),
-    }
 
 
 @router.get("/health", response_model=HealthResponse, tags=["Sistema"])
@@ -210,8 +151,11 @@ def get_analysis(
     )
     context = analysis.to_context_dict()
     context["coverage"]["owid_years"] = list(dataset.coverage.owid_years)
+    context["coverage"]["worldbank_years"] = list(
+        dataset.coverage.worldbank_years
+    )
     if include_series:
-        context["series"] = _dataset_to_series(dataset)
+        context["series"] = dataset_to_series(dataset)
     return AnalysisResponse(**context)
 
 
@@ -221,7 +165,7 @@ def chat_with_gemini(
     integration_service: IntegrationDep,
     gemini_service: GeminiDep,
 ) -> ChatResponse:
-    """Consulta a Gemini usando el analisis calculado y datos OWID."""
+    """Consulta a Gemini usando el analisis calculado y contexto OWID."""
     dataset = integration_service.get_comparable_dataset(
         iso_code=payload.country_code,
         start_year=payload.start_year,
@@ -238,7 +182,7 @@ def chat_with_gemini(
         ChatMessage(role=item.role, content=item.content)
         for item in payload.history
     ]
-    owid_context = _build_chat_owid_context(dataset)
+    owid_context = build_owid_context(dataset, max_rows=30)
 
     response = gemini_service.ask(
         question=payload.question,

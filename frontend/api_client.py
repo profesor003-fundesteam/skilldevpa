@@ -191,6 +191,10 @@ class EcoEconomyApiClient:
         series = payload.get("series") or []
 
         df = _series_to_dataframe(country_code, country, series)
+        wb_years_raw = coverage_data.get(
+            "worldbank_years",
+            coverage_data.get("comparable_years", []),
+        )
         coverage = SourceCoverage(
             iso_code=country_code,
             requested_start_year=int(period["start_year"]),
@@ -198,9 +202,7 @@ class EcoEconomyApiClient:
             owid_years=tuple(
                 int(y) for y in coverage_data.get("owid_years", [])
             ),
-            worldbank_years=tuple(
-                int(y) for y in coverage_data.get("comparable_years", [])
-            ),
+            worldbank_years=tuple(int(y) for y in wb_years_raw),
             comparable_years=tuple(
                 int(y) for y in coverage_data.get("comparable_years", [])
             ),

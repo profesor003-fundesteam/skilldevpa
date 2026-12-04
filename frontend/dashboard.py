@@ -16,7 +16,6 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.exceptions import EcoEconomyError, GeminiServiceError  # noqa: E402
 from app.models.schemas import (  # noqa: E402
     AnalysisResult,
-    ChatMessage,
     ComparableDataset,
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
@@ -29,6 +28,7 @@ from frontend.charts import (  # noqa: E402
 from frontend.ui_helpers import (  # noqa: E402
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
+    build_valid_chat_history,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -39,7 +39,7 @@ from frontend.ui_helpers import (  # noqa: E402
 DEFAULT_COUNTRY_ISO = "PAN"
 DEFAULT_START_YEAR = 2000
 DEFAULT_END_YEAR = 2022
-MAX_CHAT_INPUT_CHARS = 100
+MAX_CHAT_INPUT_CHARS = 300
 
 
 @st.cache_resource
@@ -328,20 +328,16 @@ def _process_chat_question(
     if not cleaned_question:
         return
 
-    # Doble validacion del limite de 100 caracteres antes de llamar la API.
+    # Doble validacion del limite de caracteres antes de llamar la API.
     if len(cleaned_question) > MAX_CHAT_INPUT_CHARS:
         st.warning(
             f"La pregunta no puede superar {MAX_CHAT_INPUT_CHARS} caracteres."
         )
         return
 
-    messages: list[dict[str, str]] = st.session_state["chat_messages"]
-    history = [
-        ChatMessage(role=msg["role"], content=msg["content"])
-        for msg in messages
-    ]
+    messages: list[dict[str, Any]] = st.session_state["chat_messages"]
+    history = build_valid_chat_history(messages)
 
-    messages.append({"role": "user", "content": cleaned_question})
     try:
         with st.spinner("Consultando la API FastAPI y Gemini..."):
             response = get_api_client().send_chat(
@@ -352,12 +348,21 @@ def _process_chat_question(
                 tolerance_pct=analysis.tolerance_pct,
                 history=history,
             )
+        messages.append({"role": "user", "content": cleaned_question})
         messages.append({"role": "assistant", "content": response.answer})
     except (GeminiServiceError, EcoEconomyError) as exc:
         messages.append(
             {
+                "role": "user",
+                "content": cleaned_question,
+                "is_error": True,
+            }
+        )
+        messages.append(
+            {
                 "role": "assistant",
                 "content": f"No se pudo completar la consulta: {exc}",
+                "is_error": True,
             }
         )
 
@@ -456,10 +461,10 @@ def _render_chatbot_tab(
                     with st.chat_message(msg["role"]):
                         st.markdown(msg["content"])
 
-        # Caja de texto con limite de 100 caracteres debajo del chat.
+        # Caja de texto con limite de 300 caracteres debajo del chat.
         user_input = st.chat_input(
-            "Escribe tu pregunta sobre el país o OWID (máximo 100 "
-            "caracteres)...",
+            f"Escribe tu pregunta sobre el país o OWID (máximo "
+            f"{MAX_CHAT_INPUT_CHARS} caracteres)...",
             max_chars=MAX_CHAT_INPUT_CHARS,
         )
         if user_input:

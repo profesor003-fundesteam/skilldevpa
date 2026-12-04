@@ -37,6 +37,7 @@ from frontend.ui_helpers import (
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
     build_owid_context,
+    build_valid_chat_history,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -196,6 +197,27 @@ class TestUiHelpers:
         missing_text = build_interpretation_text(missing)
         assert "No hay datos comparables" in missing_text
 
+    def test_build_valid_chat_history_excludes_error_turns(self) -> None:
+        raw_messages = [
+            {"role": "user", "content": "¿Cómo cambió el PIB?"},
+            {"role": "assistant", "content": "Subió un 24%."},
+            {
+                "role": "user",
+                "content": "Pregunta fallida",
+                "is_error": True,
+            },
+            {
+                "role": "assistant",
+                "content": "No se pudo completar la consulta: timeout",
+                "is_error": True,
+            },
+        ]
+        history = build_valid_chat_history(raw_messages)
+        assert history == [
+            ChatMessage(role="user", content="¿Cómo cambió el PIB?"),
+            ChatMessage(role="assistant", content="Subió un 24%."),
+        ]
+
 
 class TestPlotlyCharts:
     """Pruebas de construccion de graficas Plotly con datos y vacias."""
@@ -299,6 +321,7 @@ class TestEcoEconomyApiClient:
                     "decoupling_status": "sin_desacoplamiento",
                     "coverage": {
                         "owid_years": [2020, 2022],
+                        "worldbank_years": [2020, 2021, 2022],
                         "comparable_years": [2020, 2022],
                         "missing_years": [2021],
                     },
@@ -335,6 +358,7 @@ class TestEcoEconomyApiClient:
         assert dataset.country == "Panama"
         assert len(dataset.data) == 2
         assert dataset.coverage.owid_years == (2020, 2022)
+        assert dataset.coverage.worldbank_years == (2020, 2021, 2022)
         assert analysis.classification == "Crecimiento con mayores emisiones"
         assert analysis.decoupling_status == "sin_desacoplamiento"
 

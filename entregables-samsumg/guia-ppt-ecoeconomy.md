@@ -139,8 +139,3 @@ Puedes dibujar este flujo simple con cajas y flechas en tu PPT:
 - **Escalabilidad:** gracias a FastAPI y las pruebas automatizadas, el proyecto puede extenderse fácilmente a nuevos indicadores ambientales (energías renovables, emisiones por sector o comparaciones multi-país).
 
 ---
-
-## Consejos rápidos al armar tu PPT
-- **Regla de oro visual:** usa máximo 3–5 viñetas cortas por diapositiva y deja el detalle explicado en tu exposición oral (notas del presentador).
-- **Paleta sugerida:** blanco/gris muy claro de fondo, **verde esmeralda** (ambiente/CO₂) y **azul profundo** (economía/PIB) para mantener coherencia visual con la temática eco-económica.
-- **Tamaño de capturas:** recorta la ventana del navegador sin barras innecesarias y haz zoom al 100 %–110 % para que los números de las métricas y ejes se lean bien a distancia.
