@@ -48,12 +48,14 @@ from frontend.ui_helpers import (
     build_interpretation_text,
     build_owid_context,
     build_valid_chat_history,
+    filter_country_options,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
     format_gdp_usd,
     format_trend_label,
     format_variation_pct,
+    validate_country_search,
 )
 
 
@@ -228,6 +230,40 @@ class TestUiHelpers:
             ChatMessage(role="assistant", content="Subió un 24%."),
         ]
 
+    def test_country_search_validates_and_filters_correctly(self) -> None:
+        options = [
+            ("PAN", "Panama (PAN)"),
+            ("CRI", "Costa Rica (CRI)"),
+            ("ESP", "España (ESP)"),
+            ("CHL", "Chile (CHL)"),
+        ]
+
+        assert validate_country_search("   ") == ""
+        assert validate_country_search("  Costa Rica ") == "Costa Rica"
+        assert filter_country_options(options, "") == options
+        assert filter_country_options(options, "Panamá") == [
+            ("PAN", "Panama (PAN)")
+        ]
+        assert filter_country_options(options, "espana") == [
+            ("ESP", "España (ESP)")
+        ]
+        assert filter_country_options(options, "CRI") == [
+            ("CRI", "Costa Rica (CRI)")
+        ]
+
+        invalid_inputs = [
+            "Panama123",
+            "Pan*ma",
+            "Pan[a]",
+            "Pan{a}",
+            "Pan+ma",
+            "Pan¨ma",
+            "A" * 21,
+        ]
+        for bad_query in invalid_inputs:
+            with pytest.raises(InvalidParameterError):
+                validate_country_search(bad_query)
+
 
 class TestPlotlyCharts:
     """Pruebas de construccion de graficas Plotly con datos y vacias."""
@@ -296,7 +332,7 @@ class TestEcoEconomyApiClient:
                 {
                     "status": "ok",
                     "gemini_configured": True,
-                    "gemini_model": "gemini-2.5-flash",
+                    "gemini_model": "gemini-3.5-flash-lite",
                 }
             ),
             _mock_api_response(
@@ -377,7 +413,7 @@ class TestEcoEconomyApiClient:
         mock_session.request.return_value = _mock_api_response(
             {
                 "answer": "Respuesta desde FastAPI.",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "country_code": "PAN",
                 "start_year": 2020,
                 "end_year": 2022,
@@ -459,7 +495,7 @@ class TestLocalBackendClient:
             owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
             worldbank_api_base_url="https://api.worldbank.org/v2",
             worldbank_gdp_indicator="NY.GDP.MKTP.KD",
-            gemini_model="gemini-2.5-flash",
+            gemini_model="gemini-3.5-flash-lite",
             http_timeout_seconds=30,
             http_max_retries=2,
             log_level="INFO",
@@ -496,7 +532,7 @@ class TestLocalBackendClient:
         fake_gemini = MagicMock()
         fake_gemini.ask.return_value = GeminiResponse(
             answer="Respuesta en modo directo.",
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             country_code="PAN",
             start_year=2015,
             end_year=2018,
@@ -585,7 +621,7 @@ class TestLocalBackendClient:
             owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
             worldbank_api_base_url="https://api.worldbank.org/v2",
             worldbank_gdp_indicator="NY.GDP.MKTP.KD",
-            gemini_model="gemini-2.5-flash",
+            gemini_model="gemini-3.5-flash-lite",
             http_timeout_seconds=30,
             http_max_retries=2,
             log_level="INFO",
@@ -605,7 +641,7 @@ class TestLocalBackendClient:
         fake_gemini = MagicMock()
         fake_gemini.ask.return_value = GeminiResponse(
             answer="Respuesta privada.",
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             country_code="PAN",
             start_year=2015,
             end_year=2018,
@@ -625,7 +661,7 @@ class TestLocalBackendClient:
         assert resp.answer == "Respuesta privada."
         mock_cls.assert_called_once_with(
             api_key="AIzaSyPrivateSessionKey12345",
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             timeout_seconds=30,
         )
         fake_gemini.close.assert_called_once()
@@ -639,7 +675,7 @@ class TestLocalBackendClient:
         mock_session.request.return_value = _mock_api_response(
             {
                 "answer": "OK",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "country_code": "PAN",
                 "start_year": 2020,
                 "end_year": 2022,

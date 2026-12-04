@@ -35,9 +35,11 @@ from frontend.local_client import (  # noqa: E402
     validate_session_api_key,
 )
 from frontend.ui_helpers import (  # noqa: E402
+    MAX_COUNTRY_SEARCH_CHARS,
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
     build_valid_chat_history,
+    filter_country_options,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -118,12 +120,43 @@ def _render_sidebar(
     """Dibuja los controles de consulta no editables en la barra lateral."""
     st.sidebar.header("Parámetros de consulta")
 
-    labels = [label for _, label in country_options]
-    iso_by_label = {label: iso for iso, label in country_options}
+    raw_country_search = st.sidebar.text_input(
+        "Buscar país",
+        max_chars=MAX_COUNTRY_SEARCH_CHARS,
+        placeholder="Ej: Panama, Chile, PAN",
+        help=(
+            f"Solo letras y espacios (máximo {MAX_COUNTRY_SEARCH_CHARS} "
+            "caracteres). Sin números ni símbolos especiales."
+        ),
+    )
 
-    # Preseleccionamos Panama si existe en el catalogo.
+    filtered_options = country_options
+    if raw_country_search.strip():
+        try:
+            matches = filter_country_options(
+                country_options,
+                raw_country_search,
+            )
+        except InvalidParameterError as exc:
+            st.sidebar.warning(str(exc))
+        else:
+            if matches:
+                filtered_options = matches
+                st.sidebar.caption(
+                    f"Coincidencias encontradas: {len(matches)}"
+                )
+            else:
+                st.sidebar.info(
+                    "No se encontraron países para esa búsqueda. "
+                    "Mostrando el catálogo completo."
+                )
+
+    labels = [label for _, label in filtered_options]
+    iso_by_label = {label: iso for iso, label in filtered_options}
+
+    # Preseleccionamos Panama si existe en las opciones visibles.
     default_idx = 0
-    for idx, (iso, _) in enumerate(country_options):
+    for idx, (iso, _) in enumerate(filtered_options):
         if iso == DEFAULT_COUNTRY_ISO:
             default_idx = idx
             break

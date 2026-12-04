@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
+from app.config import (
+    DEFAULT_GEMINI_MODEL,
+    Settings,
+    is_deprecated_gemini_model,
+)
 from app.exceptions import ConfigurationError, InvalidParameterError
 from app.utils.helpers import (
     normalize_iso_code,
@@ -121,3 +125,47 @@ class TestSettings:
         )
         with pytest.raises(ConfigurationError):
             Settings.from_env(env_file=tmp_path / ".env", base_dir=tmp_path)
+
+    def test_default_gemini_model_is_3_5_flash_lite(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.delenv("GEMINI_MODEL", raising=False)
+        with caplog.at_level("WARNING"):
+            settings = Settings.from_env(
+                env_file=tmp_path / ".env",
+                base_dir=tmp_path,
+            )
+
+        assert DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
+        assert settings.gemini_model == "gemini-3.5-flash-lite"
+        assert is_deprecated_gemini_model(settings.gemini_model) is False
+        assert not caplog.records
+
+    @pytest.mark.parametrize(
+        "deprecated_model",
+        ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.5-flash"],
+    )
+    def test_logs_warning_when_deprecated_gemini_model_configured(
+        self,
+        deprecated_model: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("GEMINI_MODEL", deprecated_model)
+        with caplog.at_level("WARNING"):
+            settings = Settings.from_env(
+                env_file=tmp_path / ".env",
+                base_dir=tmp_path,
+            )
+
+        assert settings.gemini_model == deprecated_model
+        assert is_deprecated_gemini_model(deprecated_model) is True
+        assert any(
+            deprecated_model in record.message
+            and "gemini-3.5-flash-lite" in record.message
+            for record in caplog.records
+        )
