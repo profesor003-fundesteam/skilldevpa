@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 from typing import Any
 
 import pandas as pd
@@ -31,7 +33,8 @@ WORLDBANK_COLUMNS: tuple[str, ...] = (
     WORLDBANK_GDP_COLUMN,
 )
 
-DEFAULT_PER_PAGE = 100
+DEFAULT_PER_PAGE = 500
+DEFAULT_CACHE_TTL_SECONDS = 1800.0
 MAX_PAGES = 50
 INDICATOR_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
@@ -118,6 +121,10 @@ class WorldBankService:
         self._timeout_seconds = timeout_seconds
         self._owns_session = session is None
         self._session = session or _build_http_session(max_retries)
+        self._cache_lock = threading.Lock()
+        self._gdp_cache: dict[
+            tuple[str, int, int], tuple[float, pd.DataFrame]
+        ] = {}
 
     @property
     def indicator(self) -> str:
@@ -154,6 +161,19 @@ class WorldBankService:
         """
         normalized_iso = normalize_iso_code(iso_code)
         valid_start, valid_end = validate_year_range(start_year, end_year)
+        cache_key = (normalized_iso, valid_start, valid_end)
+
+        if self._owns_session:
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._gdp_cache.get(cache_key)
+                if cached and (now - cached[0]) < DEFAULT_CACHE_TTL_SECONDS:
+                    df = cached[1].copy()
+                    if drop_missing_gdp:
+                        df = df.dropna(
+                            subset=[WORLDBANK_GDP_COLUMN]
+                        ).reset_index(drop=True)
+                    return df
 
         records = self._fetch_all_pages(normalized_iso, valid_start, valid_end)
         if not records:
@@ -171,6 +191,10 @@ class WorldBankService:
             start_year=valid_start,
             end_year=valid_end,
         )
+
+        if self._owns_session:
+            with self._cache_lock:
+                self._gdp_cache[cache_key] = (time.monotonic(), df.copy())
 
         if drop_missing_gdp:
             df = df.dropna(subset=[WORLDBANK_GDP_COLUMN]).reset_index(
