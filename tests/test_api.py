@@ -64,7 +64,7 @@ def _build_test_client(
         owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
         worldbank_api_base_url="https://api.worldbank.org/v2",
         worldbank_gdp_indicator="NY.GDP.MKTP.KD",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.5-flash-lite",
         http_timeout_seconds=15,
         http_max_retries=1,
         log_level="INFO",
@@ -103,7 +103,7 @@ def _build_test_client(
             SimpleNamespace(text=gemini_answer)
         )
     gemini_service = GeminiService(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         client=mock_genai_client,
     )
 
@@ -129,7 +129,7 @@ class TestHealthAndCountriesEndpoints:
         assert body["status"] == "ok"
         assert body["owid_dataset_available"] is True
         assert body["gemini_configured"] is True
-        assert body["gemini_model"] == "gemini-2.5-flash"
+        assert body["gemini_model"] == "gemini-3.5-flash-lite"
         assert body["worldbank_indicator"] == "NY.GDP.MKTP.KD"
 
     def test_countries_lists_and_filters_by_search(
@@ -262,7 +262,7 @@ class TestChatEndpoint:
         body = response.json()
         assert body["answer"] == "El PIB y el CO2 de Panama aumentaron."
         assert body["country_code"] == "PAN"
-        assert body["model"] == "gemini-2.5-flash"
+        assert body["model"] == "gemini-3.5-flash-lite"
 
     def test_chat_validates_question_and_history_limits(
         self, tmp_path: Path
@@ -337,7 +337,7 @@ class TestChatEndpoint:
             text="Pico en 2022."
         )
         gemini_service = GeminiService(
-            model="gemini-2.5-flash", client=mock_client
+            model="gemini-3.5-flash-lite", client=mock_client
         )
 
         api = create_app()

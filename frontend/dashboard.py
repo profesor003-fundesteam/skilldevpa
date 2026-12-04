@@ -13,7 +13,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.exceptions import EcoEconomyError, GeminiServiceError  # noqa: E402
+from app.exceptions import (  # noqa: E402
+    EcoEconomyError,
+    GeminiServiceError,
+    InvalidParameterError,
+)
 from app.models.schemas import (  # noqa: E402
     AnalysisResult,
     ComparableDataset,
@@ -28,11 +32,14 @@ from frontend.local_client import (  # noqa: E402
     BackendClient,
     create_backend_client,
     sync_streamlit_secrets_to_env,
+    validate_session_api_key,
 )
 from frontend.ui_helpers import (  # noqa: E402
+    MAX_COUNTRY_SEARCH_CHARS,
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
     build_valid_chat_history,
+    filter_country_options,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -44,6 +51,13 @@ DEFAULT_COUNTRY_ISO = "PAN"
 DEFAULT_START_YEAR = 2000
 DEFAULT_END_YEAR = 2022
 MAX_CHAT_INPUT_CHARS = 300
+SESSION_API_KEY_STATE = "session_gemini_api_key"
+
+
+def _get_session_api_key() -> str:
+    """Devuelve la API key privada de la sesion actual (nunca global)."""
+    raw = st.session_state.get(SESSION_API_KEY_STATE, "")
+    return raw.strip() if isinstance(raw, str) else ""
 
 
 @st.cache_resource
@@ -101,16 +115,48 @@ def _render_sidebar(
     country_options: list[tuple[str, str]],
     health: dict[str, Any],
     api_base_url: str,
+    has_session_key: bool = False,
 ) -> dict[str, Any] | None:
     """Dibuja los controles de consulta no editables en la barra lateral."""
     st.sidebar.header("Parámetros de consulta")
 
-    labels = [label for _, label in country_options]
-    iso_by_label = {label: iso for iso, label in country_options}
+    raw_country_search = st.sidebar.text_input(
+        "Buscar país",
+        max_chars=MAX_COUNTRY_SEARCH_CHARS,
+        placeholder="Ej: Panama, Chile, PAN",
+        help=(
+            f"Solo letras y espacios (máximo {MAX_COUNTRY_SEARCH_CHARS} "
+            "caracteres). Sin números ni símbolos especiales."
+        ),
+    )
 
-    # Preseleccionamos Panama si existe en el catalogo.
+    filtered_options = country_options
+    if raw_country_search.strip():
+        try:
+            matches = filter_country_options(
+                country_options,
+                raw_country_search,
+            )
+        except InvalidParameterError as exc:
+            st.sidebar.warning(str(exc))
+        else:
+            if matches:
+                filtered_options = matches
+                st.sidebar.caption(
+                    f"Coincidencias encontradas: {len(matches)}"
+                )
+            else:
+                st.sidebar.info(
+                    "No se encontraron países para esa búsqueda. "
+                    "Mostrando el catálogo completo."
+                )
+
+    labels = [label for _, label in filtered_options]
+    iso_by_label = {label: iso for iso, label in filtered_options}
+
+    # Preseleccionamos Panama si existe en las opciones visibles.
     default_idx = 0
-    for idx, (iso, _) in enumerate(country_options):
+    for idx, (iso, _) in enumerate(filtered_options):
         if iso == DEFAULT_COUNTRY_ISO:
             default_idx = idx
             break
@@ -205,9 +251,11 @@ def _render_sidebar(
     st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
     if health.get("gemini_configured"):
         st.sidebar.success("Backend y Gemini: listos")
+    elif has_session_key:
+        st.sidebar.success("Gemini activo (clave solo en tu sesión)")
     else:
         st.sidebar.warning(
-            "Gemini API: falta GEMINI_API_KEY en .env o Secrets"
+            "Gemini API: agrega tu clave en el chat o en Secrets"
         )
 
     return {
@@ -329,8 +377,9 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
 def _process_chat_question(
     question: str,
     analysis: AnalysisResult,
+    session_api_key: str | None = None,
 ) -> None:
-    """Envia la pregunta al endpoint POST /chat de FastAPI."""
+    """Envia la pregunta al backend activo (FastAPI o modo directo)."""
     cleaned_question = question.strip()
     if not cleaned_question:
         return
@@ -354,6 +403,7 @@ def _process_chat_question(
                 question=cleaned_question,
                 tolerance_pct=analysis.tolerance_pct,
                 history=history,
+                api_key=session_api_key,
             )
         messages.append({"role": "user", "content": cleaned_question})
         messages.append({"role": "assistant", "content": response.answer})
@@ -394,9 +444,49 @@ def _apply_clean_styles() -> None:
     )
 
 
+def _render_session_api_key_form() -> None:
+    """Muestra un formulario seguro para usar una API key solo en la sesion."""
+    st.info(
+        "El servidor no tiene configurada una `GEMINI_API_KEY` compartida. "
+        "Puedes ingresar tu propia clave abajo para usar el asistente en "
+        "esta sesión."
+    )
+    with st.form("session_gemini_key_form", clear_on_submit=True):
+        raw_key = st.text_input(
+            "GEMINI_API_KEY (solo para tu sesión actual)",
+            type="password",
+            placeholder="AIza...",
+            autocomplete="off",
+            help=(
+                "Tu clave se guarda únicamente en la memoria privada de tu "
+                "sesión actual. Otros usuarios no pueden verla ni usarla, y "
+                "se borra al cerrar la pestaña o pulsar 'Quitar clave'."
+            ),
+        )
+        submitted = st.form_submit_button(
+            "Activar chatbot en esta sesión",
+            type="primary",
+        )
+        if submitted:
+            try:
+                validated = validate_session_api_key(raw_key)
+            except InvalidParameterError as exc:
+                st.error(str(exc))
+            else:
+                st.session_state[SESSION_API_KEY_STATE] = validated
+                st.rerun()
+
+    st.caption(
+        "Seguridad: la clave nunca se guarda en GitHub, en disco ni en "
+        "variables compartidas del servidor. Puedes crear una gratuita en "
+        "Google AI Studio (aistudio.google.com/apikey)."
+    )
+
+
 def _render_chatbot_tab(
     analysis: AnalysisResult,
     gemini_configured: bool,
+    supports_session_key: bool = False,
 ) -> None:
     """Renderiza el chatbot en un diseno limpio de dos columnas."""
     country_name = analysis.country or analysis.country_code
@@ -413,12 +503,17 @@ def _render_chatbot_tab(
         f"{analysis.start_year} - {analysis.end_year} | {decoupling_label}"
     )
 
-    if not gemini_configured:
-        st.warning(
-            "Para activar el chatbot, agrega tu GEMINI_API_KEY en el archivo "
-            ".env (en local) o en Settings -> Secrets de Streamlit Cloud, y "
-            "recarga esta página."
-        )
+    session_key = _get_session_api_key() if supports_session_key else ""
+    using_session_key = (not gemini_configured) and bool(session_key)
+
+    if not gemini_configured and not using_session_key:
+        if supports_session_key:
+            _render_session_api_key_form()
+        else:
+            st.warning(
+                "Para activar el chatbot, agrega tu GEMINI_API_KEY en el "
+                "archivo .env, reinicia FastAPI y recarga esta página."
+            )
         return
 
     if btn_summary_col.button(
@@ -450,7 +545,11 @@ def _render_chatbot_tab(
         if pending:
             st.session_state["pending_prompt"] = None
             with chat_box:
-                _process_chat_question(question=pending, analysis=analysis)
+                _process_chat_question(
+                    question=pending,
+                    analysis=analysis,
+                    session_api_key=session_key if using_session_key else None,
+                )
 
         with chat_box:
             messages = st.session_state["chat_messages"]
@@ -491,6 +590,21 @@ def _render_chatbot_tab(
                 "El asistente responde únicamente sobre el análisis y el "
                 "dataset OWID."
             )
+
+        if using_session_key:
+            with st.container(border=True):
+                st.markdown("**Clave privada de sesión**")
+                st.caption(
+                    "Activa solo para ti en esta pestaña. No se comparte con "
+                    "otros usuarios."
+                )
+                if st.button(
+                    "Quitar clave de esta sesión",
+                    width="stretch",
+                ):
+                    st.session_state.pop(SESSION_API_KEY_STATE, None)
+                    st.session_state["pending_prompt"] = None
+                    st.rerun()
 
         st.markdown("**Preguntas rápidas**")
         for idx, suggestion in enumerate(SUGGESTED_QUESTIONS):
@@ -534,7 +648,15 @@ def main() -> None:
         st.error("No se encontraron países disponibles en el dataset OWID.")
         return
 
-    params = _render_sidebar(country_options, health, client.backend_label)
+    has_session_key = client.supports_session_api_key and bool(
+        _get_session_api_key()
+    )
+    params = _render_sidebar(
+        country_options,
+        health,
+        client.backend_label,
+        has_session_key=has_session_key,
+    )
     if params is None:
         return
 
@@ -581,6 +703,7 @@ def main() -> None:
         _render_chatbot_tab(
             analysis=analysis,
             gemini_configured=bool(health.get("gemini_configured")),
+            supports_session_key=client.supports_session_api_key,
         )
 
 

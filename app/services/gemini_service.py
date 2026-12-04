@@ -13,7 +13,11 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
-from app.config import DEFAULT_GEMINI_MODEL, Settings
+from app.config import (
+    DEFAULT_GEMINI_MODEL,
+    Settings,
+    is_deprecated_gemini_model,
+)
 from app.exceptions import (
     ConfigurationError,
     GeminiServiceError,
@@ -161,6 +165,13 @@ class GeminiService:
         cleaned_model = model.strip() if isinstance(model, str) else ""
         if not cleaned_model:
             raise InvalidParameterError("El modelo de Gemini es obligatorio.")
+        if is_deprecated_gemini_model(cleaned_model):
+            logger.warning(
+                "El modelo Gemini '%s' esta obsoleto. "
+                "Se recomienda usar '%s'.",
+                cleaned_model,
+                DEFAULT_GEMINI_MODEL,
+            )
         if (
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, int)

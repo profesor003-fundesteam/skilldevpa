@@ -3,25 +3,35 @@
 from __future__ import annotations
 
 import math
+import re
+import unicodedata
 from typing import Any
 
+from app.exceptions import InvalidParameterError
 from app.models.schemas import AnalysisResult, ChatMessage
 from app.utils.context_builder import build_owid_context
 
 __all__ = [
     "DECOUPLING_LABELS",
+    "MAX_COUNTRY_SEARCH_CHARS",
     "SUGGESTED_QUESTIONS",
     "TREND_LABELS",
     "build_interpretation_text",
     "build_owid_context",
     "build_valid_chat_history",
+    "filter_country_options",
     "format_carbon_intensity",
     "format_co2_mt",
     "format_decoupling_label",
     "format_gdp_usd",
     "format_trend_label",
     "format_variation_pct",
+    "validate_country_search",
 ]
+
+MAX_COUNTRY_SEARCH_CHARS = 20
+# Permite solo letras (incluyendo acentos y n con tilde) y espacios.
+COUNTRY_SEARCH_PATTERN = re.compile(r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ ]+$")
 
 # Preguntas rapidas para los botones del chatbot en la interfaz.
 SUGGESTED_QUESTIONS: tuple[str, ...] = (
@@ -106,6 +116,53 @@ def format_decoupling_label(status: str) -> str:
 def format_trend_label(trend: str) -> str:
     """Traduce una tendencia interna a texto legible."""
     return TREND_LABELS.get(trend, trend)
+
+
+def _strip_accents(text: str) -> str:
+    """Elimina tildes para comparar nombres de paises de forma flexible."""
+    normalized = unicodedata.normalize("NFKD", text)
+    return "".join(
+        ch for ch in normalized if not unicodedata.combining(ch)
+    ).lower()
+
+
+def validate_country_search(raw_query: str) -> str:
+    """Valida el texto del buscador de paises (solo letras, max 20 chars)."""
+    if not isinstance(raw_query, str):
+        raise InvalidParameterError(
+            "La búsqueda de país debe ser una cadena de texto."
+        )
+    cleaned = raw_query.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > MAX_COUNTRY_SEARCH_CHARS:
+        raise InvalidParameterError(
+            f"La búsqueda no puede superar {MAX_COUNTRY_SEARCH_CHARS} "
+            "caracteres."
+        )
+    if not COUNTRY_SEARCH_PATTERN.fullmatch(cleaned):
+        raise InvalidParameterError(
+            "Solo se permiten letras y espacios (sin números ni caracteres "
+            "especiales como *[]¨{}+)."
+        )
+    return cleaned
+
+
+def filter_country_options(
+    country_options: list[tuple[str, str]],
+    query: str,
+) -> list[tuple[str, str]]:
+    """Filtra el catalogo de paises tras validar la consulta del usuario."""
+    cleaned = validate_country_search(query)
+    if not cleaned:
+        return list(country_options)
+
+    term = _strip_accents(cleaned)
+    return [
+        (iso, label)
+        for iso, label in country_options
+        if term in _strip_accents(label) or term in iso.lower()
+    ]
 
 
 def build_valid_chat_history(
