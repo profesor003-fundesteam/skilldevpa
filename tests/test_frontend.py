@@ -400,3 +400,15 @@ class TestEcoEconomyApiClient:
         # URL invalida en el constructor.
         with pytest.raises(InvalidParameterError):
             EcoEconomyApiClient(base_url="ftp://invalido")
+
+    def test_disables_proxy_env_for_loopback_hosts_only(self) -> None:
+        local_client = EcoEconomyApiClient(base_url="http://127.0.0.1:8000")
+        remote_client = EcoEconomyApiClient(
+            base_url="https://api.example.com"
+        )
+        try:
+            assert local_client._session.trust_env is False
+            assert remote_client._session.trust_env is True
+        finally:
+            local_client.close()
+            remote_client.close()

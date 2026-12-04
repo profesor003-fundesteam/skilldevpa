@@ -28,6 +28,7 @@ from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
 
 DEFAULT_API_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_API_TIMEOUT_SECONDS = 65
+LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -113,6 +114,12 @@ class EcoEconomyApiClient:
         self._timeout_seconds = timeout_seconds
         self._owns_session = session is None
         self._session = session or requests.Session()
+        if (
+            self._owns_session
+            and urlparse(self._base_url).hostname in LOCAL_LOOPBACK_HOSTS
+        ):
+            # Evita que variables HTTP_PROXY del entorno intercepten localhost.
+            self._session.trust_env = False
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> EcoEconomyApiClient:
