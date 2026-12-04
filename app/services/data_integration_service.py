@@ -87,6 +87,10 @@ class DataIntegrationService:
             worldbank_service=worldbank_service,
         )
 
+    def close(self) -> None:
+        """Libera recursos internos de las fuentes de datos configuradas."""
+        self._worldbank_service.close()
+
     def get_comparable_dataset(
         self,
         iso_code: str,

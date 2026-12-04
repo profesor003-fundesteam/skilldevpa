@@ -303,6 +303,38 @@ class TestWorldBankService:
         with pytest.raises(InvalidParameterError):
             WorldBankService(indicator="NY.GDP/../../evil")
 
+    def test_caches_gdp_responses_and_protects_cached_copy(self) -> None:
+        wb_payload = [
+            {"page": 1, "pages": 1, "per_page": 100, "total": 1},
+            [
+                {
+                    "country": {"id": "PA", "value": "Panama"},
+                    "countryiso3code": "PAN",
+                    "date": "2022",
+                    "value": 67_400_000_000.0,
+                }
+            ],
+        ]
+        mock_session = MagicMock(spec=requests.Session)
+        mock_session.get.return_value = _mock_json_response(wb_payload)
+
+        service = WorldBankService(
+            session=mock_session,
+            cache_ttl_seconds=60,
+        )
+        first = service.get_gdp("PAN", 2020, 2022)
+        first.loc[0, WORLDBANK_GDP_COLUMN] = 0.0
+
+        second = service.get_gdp("PAN", 2020, 2022)
+        assert mock_session.get.call_count == 1
+        assert second.loc[0, WORLDBANK_GDP_COLUMN] == pytest.approx(
+            67_400_000_000.0
+        )
+
+        service.clear_cache()
+        service.get_gdp("PAN", 2020, 2022)
+        assert mock_session.get.call_count == 2
+
 
 class TestDataIntegrationService:
     """Pruebas de unificacion y reporte de cobertura entre OWID y WB."""
