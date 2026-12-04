@@ -27,7 +27,7 @@ from app.models.schemas import (
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
 
 DEFAULT_API_BASE_URL = "http://127.0.0.1:8000"
-DEFAULT_API_TIMEOUT_SECONDS = 30
+DEFAULT_API_TIMEOUT_SECONDS = 65
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -116,12 +116,21 @@ class EcoEconomyApiClient:
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> EcoEconomyApiClient:
-        """Lee API_BASE_URL desde .env o usa http://127.0.0.1:8000."""
+        """Lee API_BASE_URL y API_TIMEOUT_SECONDS desde .env."""
         dotenv_path = env_file or (PROJECT_ROOT / ".env")
         if dotenv_path.exists():
             load_dotenv(dotenv_path=dotenv_path, override=False)
         base_url = os.getenv("API_BASE_URL", DEFAULT_API_BASE_URL)
-        return cls(base_url=base_url)
+        raw_timeout = os.getenv("API_TIMEOUT_SECONDS", "").strip()
+        timeout_seconds = DEFAULT_API_TIMEOUT_SECONDS
+        if raw_timeout:
+            try:
+                parsed_timeout = int(raw_timeout)
+                if 5 <= parsed_timeout <= 180:
+                    timeout_seconds = parsed_timeout
+            except ValueError:
+                pass
+        return cls(base_url=base_url, timeout_seconds=timeout_seconds)
 
     @property
     def base_url(self) -> str:
