@@ -582,18 +582,6 @@ def _render_chatbot_tab(
             st.rerun()
 
     with col_panel:
-        with st.container(border=True):
-            st.markdown("**Datos en contexto**")
-            st.caption(
-                f"PIB: {format_variation_pct(analysis.gdp_variation_pct)} | "
-                f"CO2: {format_variation_pct(analysis.co2_variation_pct)}"
-            )
-            st.caption(f"Clasificación: {analysis.classification}")
-            st.caption(
-                "El asistente responde únicamente sobre el análisis y el "
-                "dataset OWID."
-            )
-
         if using_session_key:
             with st.container(border=True):
                 st.markdown("**Clave privada de sesión**")
