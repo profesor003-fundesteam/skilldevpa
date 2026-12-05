@@ -24,6 +24,7 @@ from app.models.schemas import (  # noqa: E402
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
 from frontend.charts import (  # noqa: E402
+    build_carbon_intensity_chart,
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
