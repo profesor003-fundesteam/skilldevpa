@@ -167,7 +167,7 @@ def _render_sidebar(
         options=labels,
         index=default_idx,
         accept_new_options=False,
-        filter_mode=None,
+        filter_mode="fuzzy",
     )
     selected_iso = iso_by_label[selected_label]
 
