@@ -227,44 +227,47 @@ def _render_sidebar(
         )
     )
 
-    st.sidebar.caption(
-        f"Años disponibles en OWID: {available_years[0]} - "
-        f"{available_years[-1]}"
-    )
 
-    tolerance_pct = float(
-        st.sidebar.slider(
-            "Tolerancia para tendencia estable (%)",
-            min_value=0.0,
-            max_value=10.0,
-            value=1.0,
-            step=0.5,
+
+tolerance_pct = 1.0
+show_incomplete = False
+
+with st.sidebar.expander("Opciones avanzadas", expanded=False):
+        tolerance_pct = float(
+            st.slider(
+                "Tolerancia para tendencia estable (%)",
+                min_value=0.0,
+                max_value=10.0,
+                value=tolerance_pct,
+                step=0.5,
+            )
         )
-    )
-    show_incomplete = st.sidebar.checkbox(
-        "Mostrar años incompletos en la tabla",
-        value=False,
-    )
+        show_incomplete = st.checkbox(
+            "Mostrar años incompletos en la tabla",
+            value=show_incomplete,
+        )
 
-    st.sidebar.divider()
-    st.sidebar.caption(f"Backend: {api_base_url}")
-    st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
-    if health.get("gemini_configured"):
+st.sidebar.divider()
+if health.get("gemini_configured"):
         st.sidebar.success("Backend y Gemini: listos")
-    elif has_session_key:
+elif has_session_key:
         st.sidebar.success("Gemini activo (clave solo en tu sesión)")
-    else:
+else:
         st.sidebar.warning(
             "Gemini API: agrega tu clave en el chat o en Secrets"
         )
 
-    return {
-        "iso_code": selected_iso,
-        "start_year": start_year,
-        "end_year": end_year,
-        "tolerance_pct": tolerance_pct,
-        "only_comparable_years": not show_incomplete,
-    }
+with st.sidebar.expander("Estado del sistema", expanded=False):
+        backend_info = (
+            health.get("backend")
+            or health.get("backend_url")
+            or "Activo"
+        )
+        model_info = health.get("gemini_model") or "No especificado"
+        st.caption(f"Backend: {backend_info}")
+        st.caption(f"Modelo Gemini: {model_info}")
+
+
 
 
 def _render_overview_tab(
