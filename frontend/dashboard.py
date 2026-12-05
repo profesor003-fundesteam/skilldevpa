@@ -167,7 +167,7 @@ def _render_sidebar(
         options=labels,
         index=default_idx,
         accept_new_options=False,
-        filter_mode=None,
+        filter_mode="fuzzy",
     )
     selected_iso = iso_by_label[selected_label]
 
@@ -232,23 +232,22 @@ def _render_sidebar(
         f"{available_years[-1]}"
     )
 
-    tolerance_pct = float(
-        st.sidebar.slider(
-            "Tolerancia para tendencia estable (%)",
-            min_value=0.0,
-            max_value=10.0,
-            value=1.0,
-            step=0.5,
+    with st.sidebar.expander("Opciones avanzadas", expanded=False):
+        tolerance_pct = float(
+            st.slider(
+                "Tolerancia para tendencia estable (%)",
+                min_value=0.0,
+                max_value=10.0,
+                value=1.0,
+                step=0.5,
+            )
         )
-    )
-    show_incomplete = st.sidebar.checkbox(
-        "Mostrar años incompletos en la tabla",
-        value=False,
-    )
+        show_incomplete = st.checkbox(
+            "Mostrar años incompletos en la tabla",
+            value=False,
+        )
 
     st.sidebar.divider()
-    st.sidebar.caption(f"Backend: {api_base_url}")
-    st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
     if health.get("gemini_configured"):
         st.sidebar.success("Backend y Gemini: listos")
     elif has_session_key:
@@ -257,6 +256,10 @@ def _render_sidebar(
         st.sidebar.warning(
             "Gemini API: agrega tu clave en el chat o en Secrets"
         )
+
+    with st.sidebar.expander("Estado del sistema", expanded=False):
+        st.caption(f"Backend: {api_base_url}")
+        st.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
 
     return {
         "iso_code": selected_iso,
@@ -579,18 +582,6 @@ def _render_chatbot_tab(
             st.rerun()
 
     with col_panel:
-        with st.container(border=True):
-            st.markdown("**Datos en contexto**")
-            st.caption(
-                f"PIB: {format_variation_pct(analysis.gdp_variation_pct)} | "
-                f"CO2: {format_variation_pct(analysis.co2_variation_pct)}"
-            )
-            st.caption(f"Clasificación: {analysis.classification}")
-            st.caption(
-                "El asistente responde únicamente sobre el análisis y el "
-                "dataset OWID."
-            )
-
         if using_session_key:
             with st.container(border=True):
                 st.markdown("**Clave privada de sesión**")
