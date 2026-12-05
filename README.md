@@ -100,7 +100,8 @@ skilldevpa/
 │   │   ├── app.py                    # Instancia FastAPI, ciclo de vida (lifespan) y manejo de errores HTTP
 │   │   ├── dependencies.py           # Inyección y cierre controlado de servicios cacheados y clientes
 │   │   ├── routes.py                 # Endpoints REST (/health, /countries, /analysis, /chat)
-│   │   └── schemas.py                # Esquemas Pydantic de validación de entrada y salida
+│   │   ├── schemas.py                # Esquemas Pydantic de validación de entrada y salida
+│   │   └── security.py               # Cabeceras HTTP defensivas, CORS restrictivo y rate limiting en /chat
 │   ├── models/
 │   │   └── schemas.py                # Dataclasses tipadas (CountryInfo, SourceCoverage, ComparableDataset, AnalysisResult)
 │   ├── services/
@@ -152,11 +153,11 @@ skilldevpa/
 
 El sistema entrega una aplicación funcional de extremo a extremo organizada en tres vistas dentro del dashboard:
 
-1. **Resumen y Gráficas:** a partir del país y rango de años seleccionados (por defecto **Panamá, 2000–2022**), muestra cuatro tarjetas de indicadores clave (variación porcentual del PIB, variación de CO₂, intensidad de carbono final y estado de desacoplamiento), una interpretación automática generada por reglas determinísticas en Python y tres gráficas interactivas en Plotly: evolución conjunta de PIB y CO₂, comparación porcentual entre extremos y serie de CO₂ per cápita.
+1. **Resumen y Gráficas:** a partir del país y rango de años seleccionados (por defecto **Panamá, 2000–2022**), muestra cuatro tarjetas de indicadores clave (variación porcentual del PIB, variación de CO₂, intensidad de carbono final y estado de desacoplamiento), una interpretación automática generada por reglas determinísticas en Python y cuatro gráficas interactivas en Plotly: evolución conjunta de PIB y CO₂, comparación porcentual entre extremos, serie de CO₂ per cápita y evolución anual de la intensidad de carbono.
 2. **Datos OWID y Banco Mundial:** presenta el conteo exacto de años comparables, años en OWID y años faltantes, junto con una tabla anual formateada y un botón para exportar el subconjunto filtrado en formato **CSV**.
-3. **Asistente Chatbot (Gemini + OWID):** permite solicitar un resumen automático, elegir preguntas sugeridas o formular consultas libres en español (hasta 300 caracteres). El modelo responde exclusivamente con base en las cifras calculadas por Python y el resumen estadístico de OWID (incluyendo picos máximos/mínimos de emisiones), rechazando temas ajenos al análisis. Además, en despliegues donde no existe una clave global en el servidor, permite ingresar una `GEMINI_API_KEY` privada aislada por sesión.
+3. **Asistente Chatbot (Gemini + OWID):** permite solicitar un resumen automático, elegir preguntas sugeridas o formular consultas libres en español (hasta 300 caracteres). El modelo responde exclusivamente con base en las cifras calculadas por Python y el resumen estadístico de OWID (incluyendo picos máximos/mínimos de emisiones), aplicando sanitización y delimitadores frente a *prompt injection* y rechazando temas ajenos al análisis. Además, en despliegues donde no existe una clave global en el servidor, permite ingresar una `GEMINI_API_KEY` privada aislada por sesión.
 
-La solución cuenta con **107 pruebas automatizadas** en `pytest` (sin depender de red mediante *mocks*) y documentación interactiva de la API en `/docs`.
+La solución cuenta con **114 pruebas automatizadas** en `pytest` (sin depender de red mediante *mocks*), controles de seguridad HTTP (cabeceras defensivas, CORS restrictivo y *rate limiting* en `/chat`) y documentación interactiva de la API en `/docs`.
 
 ---
 
@@ -217,6 +218,9 @@ Variables principales:
 | `API_BASE_URL` | URL base del servidor FastAPI local | `http://127.0.0.1:8000` |
 | `HTTP_TIMEOUT_SECONDS` | Tiempo máximo de espera por consulta HTTP (1–120 s) | `15` |
 | `HTTP_MAX_RETRIES` | Reintentos automáticos ante fallos transitorios (0–10) | `3` |
+| `CORS_ALLOWED_ORIGINS` | Orígenes CORS permitidos en FastAPI (separados por coma, sin `*`) | `http://localhost:8501,http://127.0.0.1:8501` |
+| `CHAT_RATE_LIMIT_REQUESTS` | Límite de consultas a `POST /chat` por cliente y ventana | `20` |
+| `CHAT_RATE_LIMIT_WINDOW_SECONDS` | Duración de la ventana del *rate limit* en segundos | `60` |
 
 > **Seguridad:** el archivo `.env` está excluido en `.gitignore`. Nunca subas claves reales al repositorio ni a `.env.example`.
 

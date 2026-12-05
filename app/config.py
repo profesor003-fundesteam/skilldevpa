@@ -6,6 +6,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -22,6 +23,12 @@ DEFAULT_OWID_DATA_URL = (
 DEFAULT_WORLDBANK_BASE_URL = "https://api.worldbank.org/v2"
 DEFAULT_WORLDBANK_INDICATOR = "NY.GDP.MKTP.KD"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_CORS_ALLOWED_ORIGINS: tuple[str, ...] = (
+    "http://localhost:8501",
+    "http://127.0.0.1:8501",
+)
+DEFAULT_CHAT_RATE_LIMIT_REQUESTS = 20
+DEFAULT_CHAT_RATE_LIMIT_WINDOW_SECONDS = 60
 DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = ("gemini-1.5-",)
 DEPRECATED_GEMINI_MODELS: frozenset[str] = frozenset({"gemini-2.5-flash"})
 
@@ -62,6 +69,33 @@ def _parse_int_env(
     return value
 
 
+def _parse_cors_origins(raw: str | None) -> tuple[str, ...]:
+    """Lee y valida la lista de origenes CORS permitidos separados por coma."""
+    if raw is None or not raw.strip():
+        return DEFAULT_CORS_ALLOWED_ORIGINS
+
+    origins: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip().rstrip("/")
+        if not cleaned:
+            continue
+        if cleaned == "*":
+            raise ConfigurationError(
+                "CORS_ALLOWED_ORIGINS no permite el comodin '*'. "
+                "Indica origenes explicitos (ej: http://localhost:8501)."
+            )
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ConfigurationError(
+                f"Origen CORS invalido: '{cleaned}'. Usa http:// o https://."
+            )
+        origins.append(cleaned)
+
+    if not origins:
+        return DEFAULT_CORS_ALLOWED_ORIGINS
+    return tuple(origins)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Parametros de configuracion inmutables para EcoEconomy Analyzer."""
@@ -77,6 +111,11 @@ class Settings:
     log_level: str
     # Se excluye de repr para evitar filtraciones accidentales en logs.
     gemini_api_key: str = field(default="", repr=False)
+    cors_allowed_origins: tuple[str, ...] = DEFAULT_CORS_ALLOWED_ORIGINS
+    chat_rate_limit_requests: int = DEFAULT_CHAT_RATE_LIMIT_REQUESTS
+    chat_rate_limit_window_seconds: int = (
+        DEFAULT_CHAT_RATE_LIMIT_WINDOW_SECONDS
+    )
 
     @classmethod
     def from_env(
@@ -152,6 +191,19 @@ class Settings:
         retries = _parse_int_env(
             "HTTP_MAX_RETRIES", default=3, min_value=0, max_value=10
         )
+        cors_origins = _parse_cors_origins(os.getenv("CORS_ALLOWED_ORIGINS"))
+        chat_rl_requests = _parse_int_env(
+            "CHAT_RATE_LIMIT_REQUESTS",
+            default=DEFAULT_CHAT_RATE_LIMIT_REQUESTS,
+            min_value=1,
+            max_value=1000,
+        )
+        chat_rl_window = _parse_int_env(
+            "CHAT_RATE_LIMIT_WINDOW_SECONDS",
+            default=DEFAULT_CHAT_RATE_LIMIT_WINDOW_SECONDS,
+            min_value=1,
+            max_value=3600,
+        )
 
         return cls(
             base_dir=root,
@@ -164,6 +216,9 @@ class Settings:
             http_max_retries=retries,
             log_level=log_level,
             gemini_api_key=gemini_api_key,
+            cors_allowed_origins=cors_origins,
+            chat_rate_limit_requests=chat_rl_requests,
+            chat_rate_limit_window_seconds=chat_rl_window,
         )
 
 

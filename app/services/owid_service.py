@@ -138,7 +138,7 @@ class OwidService:
         iso_code: str,
         require_co2: bool = True,
     ) -> list[int]:
-        """Devuelve los anos ordenados disponibles en OWID para un pais."""
+        """Devuelve los anos ordenados con datos en OWID para un pais."""
         normalized_iso = normalize_iso_code(iso_code)
         df = self.load_dataset()
         country_df = df.loc[df["iso_code"] == normalized_iso]

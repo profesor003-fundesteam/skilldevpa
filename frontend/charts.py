@@ -188,3 +188,52 @@ def build_owid_per_capita_chart(dataset: ComparableDataset) -> go.Figure:
         showlegend=False,
     )
     return fig
+
+
+def build_carbon_intensity_chart(dataset: ComparableDataset) -> go.Figure:
+    """Grafica la evolucion anual de la intensidad de carbono (CO2 / PIB)."""
+    title = f"Intensidad de carbono anual - {dataset.country}"
+    required_cols = {"year", "co2", WORLDBANK_GDP_COLUMN}
+    if not required_cols.issubset(dataset.data.columns):
+        return _build_empty_chart(
+            title=title,
+            message="Faltan columnas requeridas para calcular intensidad.",
+        )
+
+    df = dataset.data.dropna(
+        subset=["year", "co2", WORLDBANK_GDP_COLUMN]
+    ).copy()
+    df = df.loc[df[WORLDBANK_GDP_COLUMN] > 0].sort_values(by="year")
+
+    if df.empty:
+        return _build_empty_chart(
+            title=title,
+            message="No hay datos válidos para graficar intensidad.",
+        )
+
+    # Convierte millones de toneladas / USD a toneladas / millon de USD.
+    intensity_t_per_million_usd = (df["co2"] / df[WORLDBANK_GDP_COLUMN]) * 1e12
+
+    fig = go.Figure(
+        data=[
+            go.Scatter(
+                x=df["year"],
+                y=intensity_t_per_million_usd,
+                mode="lines+markers",
+                line={"color": COLOR_INTENSITY, "width": 2.4},
+                name="Intensidad de carbono",
+                hovertemplate=(
+                    "Año %{x}<br>%{y:,.2f} t CO2 / millón USD<extra></extra>"
+                ),
+            )
+        ]
+    )
+    fig.update_layout(
+        title=title,
+        xaxis_title="Año",
+        yaxis_title="Toneladas de CO2 por millón de USD (2015)",
+        height=380,
+        margin={"l": 40, "r": 20, "t": 60, "b": 40},
+        showlegend=False,
+    )
+    return fig
