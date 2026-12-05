@@ -33,6 +33,7 @@ from app.services.analysis_service import (
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
 from frontend.api_client import EcoEconomyApiClient
 from frontend.charts import (
+    build_carbon_intensity_chart,
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
@@ -309,6 +310,31 @@ class TestPlotlyCharts:
         )
         no_col_fig = build_owid_per_capita_chart(no_col_ds)
         assert len(no_col_fig.data) == 0
+
+    def test_carbon_intensity_chart_valid_empty_and_zero_gdp(self) -> None:
+        dataset = _sample_dataset()
+        fig = build_carbon_intensity_chart(dataset)
+        assert isinstance(fig, go.Figure)
+        assert len(fig.data) == 1
+        # Primer punto: 10 Mt / 50e9 USD * 1e12 = 200 t CO2 / millon USD.
+        assert list(fig.data[0].y)[0] == pytest.approx(200.0)
+
+        empty_fig = build_carbon_intensity_chart(_empty_dataset())
+        assert len(empty_fig.data) == 0
+        assert len(empty_fig.layout.annotations) == 1
+
+        # Filas con PIB <= 0 deben omitirse sin fallar por division por cero.
+        zero_df = dataset.data.copy()
+        zero_df[WORLDBANK_GDP_COLUMN] = 0.0
+        zero_ds = ComparableDataset(
+            iso_code=dataset.iso_code,
+            country=dataset.country,
+            data=zero_df,
+            coverage=dataset.coverage,
+            units=dataset.units,
+        )
+        zero_fig = build_carbon_intensity_chart(zero_ds)
+        assert len(zero_fig.data) == 0
 
 
 def _mock_api_response(

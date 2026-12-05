@@ -24,6 +24,7 @@ from app.models.schemas import (  # noqa: E402
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
 from frontend.charts import (  # noqa: E402
+    build_carbon_intensity_chart,
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
@@ -161,7 +162,7 @@ def _render_sidebar(
             default_idx = idx
             break
 
-    # filter_mode=None desactiva la escritura manual en el selector.
+    # Busqueda difusa sobre el catalogo sin permitir opciones fuera de lista.
     selected_label = st.sidebar.selectbox(
         "País (catálogo OWID)",
         options=labels,
@@ -338,6 +339,11 @@ def _render_overview_tab(
         width="stretch",
     )
 
+    st.plotly_chart(
+        build_carbon_intensity_chart(dataset),
+        width="stretch",
+    )
+
 
 def _render_data_tab(dataset: ComparableDataset) -> None:
     """Muestra la tabla de datos OWID + Banco Mundial y descarga CSV."""
@@ -368,7 +374,10 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
             "CO2 per cápita (t/hab)",
             format="%.2f",
         ),
-        "Población": st.column_config.NumberColumn("Población", format="%,.0f"),
+        "Población": st.column_config.NumberColumn(
+            "Población",
+            format="%,.0f",
+        ),
         "PIB constante 2015 (USD)": st.column_config.NumberColumn(
             "PIB constante 2015 (USD)",
             format="%,.0f",
