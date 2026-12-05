@@ -339,6 +339,11 @@ def _render_overview_tab(
         width="stretch",
     )
 
+    st.plotly_chart(
+        build_carbon_intensity_chart(dataset),
+        width="stretch",
+    )
+
 
 def _render_data_tab(dataset: ComparableDataset) -> None:
     """Muestra la tabla de datos OWID + Banco Mundial y descarga CSV."""
