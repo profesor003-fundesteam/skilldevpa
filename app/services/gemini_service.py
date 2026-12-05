@@ -267,7 +267,11 @@ class GeminiService:
         history: Sequence[ChatMessage] | None = None,
         extra_context: dict[str, Any] | None = None,
     ) -> GeminiResponse:
-        """Envia una pregunta, el analisis y datos OWID opcionales a Gemini."""
+        """Consulta a Gemini usando el analisis calculado y contexto OWID.
+
+        Sanitiza la pregunta, limita el historial reciente y valida que la
+        respuesta no venga vacia.
+        """
         cleaned_question = _validate_question(question)
         if not isinstance(analysis, AnalysisResult):
             raise InvalidParameterError(

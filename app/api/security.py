@@ -102,7 +102,7 @@ def configure_security_middlewares(
     rate_limit_requests: int,
     rate_limit_window_seconds: int,
 ) -> InMemoryRateLimiter:
-    """Registra CORS restrictivo, cabeceras HTTP y rate limit en ``/chat``."""
+    """Registra CORS restrictivo, cabeceras HTTP y rate limit en /chat."""
     api.add_middleware(
         CORSMiddleware,
         allow_origins=list(cors_allowed_origins),
@@ -121,6 +121,7 @@ def configure_security_middlewares(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        """Aplica control de tasa en /chat y adjunta cabeceras defensivas."""
         if request.method == "POST" and request.url.path == "/chat":
             client_ip = _extract_client_ip(request)
             allowed, retry_after = rate_limiter.check_allowed(client_ip)

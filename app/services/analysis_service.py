@@ -47,8 +47,10 @@ def calculate_variation_pct(
     start_value: float | None,
     end_value: float | None,
 ) -> float | None:
-    """Calcula el cambio porcentual entre un valor inicial y uno final."""
-    # Si falta un dato, es NaN o el valor inicial es 0, no se puede dividir.
+    """Calcula la variacion porcentual entre inicio y cierre.
+
+    Devuelve None si falta algun dato, no es finito o start_value es 0.
+    """
     if not _is_valid_number(start_value) or not _is_valid_number(end_value):
         return None
     if start_value == 0:
@@ -60,7 +62,7 @@ def classify_trend(
     variation_pct: float | None,
     tolerance_pct: float = 1.0,
 ) -> str:
-    """Clasifica una variacion como aumenta, disminuye, estable o sin_datos."""
+    """Clasifica una variacion en aumenta, disminuye, estable o sin_datos."""
     valid_tolerance = _validate_tolerance(tolerance_pct)
 
     # Evita que valores vacios o NaN caigan por error en "disminuye".
@@ -79,9 +81,9 @@ def calculate_carbon_intensity(
     co2_value: float | None,
     gdp_value: float | None,
 ) -> float | None:
-    """Calcula la intensidad de carbono dividiendo emisiones de CO2 entre PIB.
+    """Calcula intensidad de carbono (Mt CO2 / USD constantes 2015).
 
-    Si falta algun dato o el PIB no es mayor que cero, devuelve None.
+    Devuelve None si falta algun valor o si el PIB no es mayor que cero.
     """
     if not _is_valid_number(co2_value) or not _is_valid_number(gdp_value):
         return None
@@ -91,7 +93,7 @@ def calculate_carbon_intensity(
 
 
 def classify_joint_behavior(gdp_trend: str, co2_trend: str) -> str:
-    """Combina la tendencia del PIB y del CO2 en una etiqueta simple."""
+    """Combina las tendencias de PIB y CO2 en una clasificacion legible."""
     if gdp_trend == "sin_datos" or co2_trend == "sin_datos":
         return "Datos insuficientes"
     if gdp_trend == "estable":
@@ -114,13 +116,10 @@ def classify_decoupling(
     co2_trend: str,
     carbon_intensity_variation_pct: float | None = None,
 ) -> str:
-    """Determina si hay desacoplamiento absoluto, relativo o ninguno.
+    """Evalua desacoplamiento absoluto, relativo o sin desacoplamiento.
 
-    - desacoplamiento_absoluto: el PIB sube y las emisiones bajan.
-    - desacoplamiento_relativo: el PIB sube y las emisiones se mantienen
-      estables o crecen mas lento que el PIB (baja la intensidad de carbono).
-    - sin_desacoplamiento: el PIB y las emisiones suben sin bajar la
-      intensidad de carbono.
+    Solo aplica cuando el PIB aumenta; si CO2 crece mas lento que el PIB
+    (intensidad de carbono a la baja) se clasifica como relativo.
     """
     if gdp_trend == "sin_datos" or co2_trend == "sin_datos":
         return "datos_insuficientes"
@@ -149,7 +148,7 @@ def _extract_year_value(
     year: int,
     column: str,
 ) -> float | None:
-    """Saca un numero valido del DataFrame para un ano y columna dados."""
+    """Extrae un valor numerico finito del DataFrame para un ano y columna."""
     if df.empty or "year" not in df.columns or column not in df.columns:
         return None
     rows = df.loc[df["year"] == year, column].dropna()
@@ -173,7 +172,9 @@ def analyze_period(
     comparable_years: tuple[int, ...] = (),
     missing_years: tuple[int, ...] = (),
 ) -> AnalysisResult:
-    """Calcula variaciones, intensidad y clasificacion entre dos anos."""
+    """Calcula variaciones, intensidad de carbono y clasificacion entre dos
+    anos para un pais y devuelve un AnalysisResult listo para API y Gemini.
+    """
     # Validamos los datos de entrada igual que en los demas servicios.
     normalized_code = normalize_iso_code(country_code)
     valid_start, valid_end = validate_year_range(start_year, end_year)
@@ -238,7 +239,7 @@ def analyze_comparable_dataset(
     end_year: int | None = None,
     tolerance_pct: float = 1.0,
 ) -> AnalysisResult:
-    """Ejecuta el analisis usando un ComparableDataset de la Fase 2."""
+    """Ejecuta el analisis comparativo a partir de un ComparableDataset."""
     resolved_start = (
         start_year
         if start_year is not None

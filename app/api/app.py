@@ -55,7 +55,7 @@ def create_app(
     rate_limit_requests: int | None = None,
     rate_limit_window_seconds: int | None = None,
 ) -> FastAPI:
-    """Crea y configura la instancia principal de la API REST."""
+    """Crea la instancia FastAPI con middlewares de seguridad y rutas."""
     try:
         settings = get_settings()
     except ConfigurationError:
@@ -113,6 +113,7 @@ def create_app(
         _request: Request,
         exc: InvalidParameterError,
     ) -> JSONResponse:
+        """Responde HTTP 400 cuando falla la validacion de parametros."""
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"detail": str(exc)},
@@ -123,6 +124,7 @@ def create_app(
         _request: Request,
         exc: ConfigurationError,
     ) -> JSONResponse:
+        """Responde HTTP 503 ante configuracion incompleta o invalida."""
         logger.warning("Error de configuracion en API: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -134,7 +136,7 @@ def create_app(
         _request: Request,
         exc: DataSourceError,
     ) -> JSONResponse:
-        # Registra el detalle tecnico en el servidor sin exponer rutas locales.
+        """Responde HTTP 500 sanitizado sin exponer rutas del servidor."""
         logger.error("Error en fuente de datos local: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -146,6 +148,7 @@ def create_app(
         _request: Request,
         exc: GeminiServiceError,
     ) -> JSONResponse:
+        """Responde HTTP 502 cuando falla la comunicacion con Gemini."""
         logger.warning("Error al consultar Gemini API: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -157,6 +160,7 @@ def create_app(
         _request: Request,
         exc: ExternalAPIError,
     ) -> JSONResponse:
+        """Responde HTTP 502 cuando falla una fuente externa de datos."""
         logger.warning("Error al consultar API externa: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
