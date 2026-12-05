@@ -695,3 +695,35 @@ class TestLocalBackendClient:
         sent_json = mock_session.request.call_args.kwargs["json"]
         assert "api_key" not in sent_json
         assert "AIzaSyShouldNotBeSentOverHttp" not in json.dumps(sent_json)
+
+def test_build_carbon_intensity_chart_calculates_series() -> None:
+    df = pd.DataFrame(
+        {
+            "year": [2020, 2021],
+            "iso_code": ["PAN", "PAN"],
+            "co2": [10.0, 12.0],
+            WORLDBANK_GDP_COLUMN: [50_000_000_000.0, 60_000_000_000.0],
+        }
+    )
+    coverage = SourceCoverage(
+        iso_code="PAN",
+        requested_start_year=2020,
+        requested_end_year=2021,
+        comparable_years=[2020, 2021],
+        owid_years=[2020, 2021],
+        worldbank_years=[2020, 2021],
+        missing_years=[],
+    )
+    dataset = ComparableDataset(
+        country="Panama",
+        iso_code="PAN",
+        data=df,
+        coverage=coverage,
+    )
+
+    fig = build_carbon_intensity_chart(dataset)
+
+    assert isinstance(fig, go.Figure)
+    assert len(fig.data) == 1
+    assert list(fig.data[0].x) == [2020, 2021]
+    assert list(fig.data[0].y) == pytest.approx([0.0002, 0.0002])
