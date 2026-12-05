@@ -33,6 +33,7 @@ from app.services.analysis_service import (
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
 from frontend.api_client import EcoEconomyApiClient
 from frontend.charts import (
+    build_carbon_intensity_chart,
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
