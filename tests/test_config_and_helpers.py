@@ -169,3 +169,25 @@ class TestSettings:
             and "gemini-3.5-flash-lite" in record.message
             for record in caplog.records
         )
+
+    def test_parses_cors_origins_and_rejects_wildcard(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(
+            "CORS_ALLOWED_ORIGINS",
+            "http://localhost:8501/, https://app.example.com",
+        )
+        settings = Settings.from_env(
+            env_file=tmp_path / ".env",
+            base_dir=tmp_path,
+        )
+        assert settings.cors_allowed_origins == (
+            "http://localhost:8501",
+            "https://app.example.com",
+        )
+
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "*")
+        with pytest.raises(ConfigurationError):
+            Settings.from_env(env_file=tmp_path / ".env", base_dir=tmp_path)

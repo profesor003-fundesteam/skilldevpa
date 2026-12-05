@@ -385,3 +385,96 @@ class TestChatEndpoint:
             },
         )
         assert response.status_code == expected_status
+
+
+class TestSecurityMiddlewares:
+    """Pruebas de cabeceras HTTP defensivas, CORS restrictivo y rate limit."""
+
+    def test_adds_security_headers_and_no_store_on_sensitive_paths(
+        self, tmp_path: Path
+    ) -> None:
+        client = _build_test_client(tmp_path)
+        response = client.get("/health")
+
+        assert response.status_code == 200
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["cache-control"] == "no-store"
+
+    def test_cors_allows_configured_origin_and_blocks_unknown_origin(
+        self, tmp_path: Path
+    ) -> None:
+        client = _build_test_client(tmp_path)
+
+        allowed = client.get(
+            "/health",
+            headers={"Origin": "http://localhost:8501"},
+        )
+        assert allowed.status_code == 200
+        assert (
+            allowed.headers.get("access-control-allow-origin")
+            == "http://localhost:8501"
+        )
+
+        blocked = client.get(
+            "/health",
+            headers={"Origin": "https://evil.example.com"},
+        )
+        assert blocked.status_code == 200
+        assert "access-control-allow-origin" not in blocked.headers
+
+    def test_rate_limits_post_chat_with_429_and_retry_after(
+        self, tmp_path: Path
+    ) -> None:
+        csv_path = tmp_path / "owid_rl.csv"
+        csv_path.write_text(SAMPLE_OWID_CSV, encoding="utf-8")
+        owid_service = OwidService(data_path=csv_path)
+        wb_payload = [
+            {"page": 1, "pages": 1, "per_page": 100, "total": 2},
+            [
+                {
+                    "country": {"id": "PA", "value": "Panama"},
+                    "countryiso3code": "PAN",
+                    "date": "2020",
+                    "value": 54_000_000_000.0,
+                },
+                {
+                    "country": {"id": "PA", "value": "Panama"},
+                    "countryiso3code": "PAN",
+                    "date": "2022",
+                    "value": 67_400_000_000.0,
+                },
+            ],
+        ]
+        wb_service = WorldBankService(session=_mock_wb_session(wb_payload))
+        integration = DataIntegrationService(owid_service, wb_service)
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = SimpleNamespace(
+            text="Respuesta OK."
+        )
+        gemini_service = GeminiService(
+            model="gemini-3.5-flash-lite",
+            client=mock_client,
+        )
+
+        api = create_app(rate_limit_requests=2, rate_limit_window_seconds=60)
+        api.dependency_overrides[get_integration_service] = lambda: integration
+        api.dependency_overrides[get_gemini_service] = lambda: gemini_service
+        client = TestClient(api)
+
+        body = {
+            "country_code": "PAN",
+            "start_year": 2020,
+            "end_year": 2022,
+            "question": "¿Hubo desacoplamiento?",
+        }
+        assert client.post("/chat", json=body).status_code == 200
+        assert client.post("/chat", json=body).status_code == 200
+
+        blocked = client.post("/chat", json=body)
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) >= 1
+        assert blocked.headers["x-content-type-options"] == "nosniff"
+        assert "Demasiadas consultas" in blocked.json()["detail"]
