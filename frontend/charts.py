@@ -188,3 +188,50 @@ def build_owid_per_capita_chart(dataset: ComparableDataset) -> go.Figure:
         showlegend=False,
     )
     return fig
+def build_carbon_intensity_chart(dataset: ComparableDataset) -> go.Figure:
+    """Grafica la evolucion anual de la intensidad de carbono (CO2 / PIB)."""
+    title = f"Intensidad de carbono - {dataset.country}"
+    df = dataset.data.dropna(
+        subset=["year", "co2", WORLDBANK_GDP_COLUMN]
+    ).sort_values(by="year")
+
+    if df.empty:
+        return _build_empty_chart(
+            title=title,
+            message="No hay datos suficientes para calcular la intensidad de carbono.",
+        )
+
+    valid_gdp = df[WORLDBANK_GDP_COLUMN] > 0
+    df = df[valid_gdp].copy()
+    if df.empty:
+        return _build_empty_chart(
+            title=title,
+            message="El PIB en el período seleccionado no es mayor que cero.",
+        )
+
+    # CO2 en Mt (10^6 t) dividido por PIB en USD -> kg CO2 por USD.
+    intensity_kg_per_usd = (df["co2"] * 1_000_000) / df[WORLDBANK_GDP_COLUMN]
+
+    fig = go.Figure(
+        data=[
+            go.Scatter(
+                x=df["year"],
+                y=intensity_kg_per_usd,
+                mode="lines+markers",
+                line={"color": COLOR_INTENSITY, "width": 2.4},
+                name="Intensidad de carbono",
+                hovertemplate=(
+                    "Año %{x}<br>Intensidad: %{y:.4f} kg CO2/USD<extra></extra>"
+                ),
+            )
+        ]
+    )
+    fig.update_layout(
+        title=title,
+        xaxis_title="Año",
+        yaxis_title="Intensidad de carbono (kg CO2 / USD)",
+        height=380,
+        margin={"l": 40, "r": 20, "t": 60, "b": 40},
+        showlegend=False,
+    )
+    return fig
