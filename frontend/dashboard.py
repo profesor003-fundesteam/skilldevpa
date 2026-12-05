@@ -13,22 +13,33 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.exceptions import EcoEconomyError, GeminiServiceError  # noqa: E402
+from app.exceptions import (  # noqa: E402
+    EcoEconomyError,
+    GeminiServiceError,
+    InvalidParameterError,
+)
 from app.models.schemas import (  # noqa: E402
     AnalysisResult,
-    ChatMessage,
     ComparableDataset,
 )
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN  # noqa: E402
-from frontend.api_client import EcoEconomyApiClient  # noqa: E402
 from frontend.charts import (  # noqa: E402
     build_gdp_co2_series_chart,
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
 )
+from frontend.local_client import (  # noqa: E402
+    BackendClient,
+    create_backend_client,
+    sync_streamlit_secrets_to_env,
+    validate_session_api_key,
+)
 from frontend.ui_helpers import (  # noqa: E402
+    MAX_COUNTRY_SEARCH_CHARS,
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
+    build_valid_chat_history,
+    filter_country_options,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
@@ -39,13 +50,21 @@ from frontend.ui_helpers import (  # noqa: E402
 DEFAULT_COUNTRY_ISO = "PAN"
 DEFAULT_START_YEAR = 2000
 DEFAULT_END_YEAR = 2022
-MAX_CHAT_INPUT_CHARS = 100
+MAX_CHAT_INPUT_CHARS = 300
+SESSION_API_KEY_STATE = "session_gemini_api_key"
+
+
+def _get_session_api_key() -> str:
+    """Devuelve la API key privada de la sesion actual (nunca global)."""
+    raw = st.session_state.get(SESSION_API_KEY_STATE, "")
+    return raw.strip() if isinstance(raw, str) else ""
 
 
 @st.cache_resource
-def get_api_client() -> EcoEconomyApiClient:
-    """Crea una sola vez el cliente HTTP hacia el servidor FastAPI."""
-    return EcoEconomyApiClient.from_env()
+def get_api_client() -> BackendClient:
+    """Crea una sola vez el cliente backend (FastAPI local o modo directo)."""
+    sync_streamlit_secrets_to_env()
+    return create_backend_client()
 
 
 @st.cache_data(ttl=60)
@@ -96,16 +115,48 @@ def _render_sidebar(
     country_options: list[tuple[str, str]],
     health: dict[str, Any],
     api_base_url: str,
+    has_session_key: bool = False,
 ) -> dict[str, Any] | None:
     """Dibuja los controles de consulta no editables en la barra lateral."""
     st.sidebar.header("Parámetros de consulta")
 
-    labels = [label for _, label in country_options]
-    iso_by_label = {label: iso for iso, label in country_options}
+    raw_country_search = st.sidebar.text_input(
+        "Buscar país",
+        max_chars=MAX_COUNTRY_SEARCH_CHARS,
+        placeholder="Ej: Panama, Chile, PAN",
+        help=(
+            f"Solo letras y espacios (máximo {MAX_COUNTRY_SEARCH_CHARS} "
+            "caracteres). Sin números ni símbolos especiales."
+        ),
+    )
 
-    # Preseleccionamos Panama si existe en el catalogo.
+    filtered_options = country_options
+    if raw_country_search.strip():
+        try:
+            matches = filter_country_options(
+                country_options,
+                raw_country_search,
+            )
+        except InvalidParameterError as exc:
+            st.sidebar.warning(str(exc))
+        else:
+            if matches:
+                filtered_options = matches
+                st.sidebar.caption(
+                    f"Coincidencias encontradas: {len(matches)}"
+                )
+            else:
+                st.sidebar.info(
+                    "No se encontraron países para esa búsqueda. "
+                    "Mostrando el catálogo completo."
+                )
+
+    labels = [label for _, label in filtered_options]
+    iso_by_label = {label: iso for iso, label in filtered_options}
+
+    # Preseleccionamos Panama si existe en las opciones visibles.
     default_idx = 0
-    for idx, (iso, _) in enumerate(country_options):
+    for idx, (iso, _) in enumerate(filtered_options):
         if iso == DEFAULT_COUNTRY_ISO:
             default_idx = idx
             break
@@ -116,7 +167,7 @@ def _render_sidebar(
         options=labels,
         index=default_idx,
         accept_new_options=False,
-        filter_mode=None,
+        filter_mode="fuzzy",
     )
     selected_iso = iso_by_label[selected_label]
 
@@ -181,27 +232,34 @@ def _render_sidebar(
         f"{available_years[-1]}"
     )
 
-    tolerance_pct = float(
-        st.sidebar.slider(
-            "Tolerancia para tendencia estable (%)",
-            min_value=0.0,
-            max_value=10.0,
-            value=1.0,
-            step=0.5,
+    with st.sidebar.expander("Opciones avanzadas", expanded=False):
+        tolerance_pct = float(
+            st.slider(
+                "Tolerancia para tendencia estable (%)",
+                min_value=0.0,
+                max_value=10.0,
+                value=1.0,
+                step=0.5,
+            )
         )
-    )
-    show_incomplete = st.sidebar.checkbox(
-        "Mostrar años incompletos en la tabla",
-        value=False,
-    )
+        show_incomplete = st.checkbox(
+            "Mostrar años incompletos en la tabla",
+            value=False,
+        )
 
     st.sidebar.divider()
-    st.sidebar.caption(f"Backend FastAPI: {api_base_url}")
-    st.sidebar.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
     if health.get("gemini_configured"):
-        st.sidebar.success("API y Gemini: listos")
+        st.sidebar.success("Backend y Gemini: listos")
+    elif has_session_key:
+        st.sidebar.success("Gemini activo (clave solo en tu sesión)")
     else:
-        st.sidebar.warning("Gemini API: falta GEMINI_API_KEY en .env")
+        st.sidebar.warning(
+            "Gemini API: agrega tu clave en el chat o en Secrets"
+        )
+
+    with st.sidebar.expander("Estado del sistema", expanded=False):
+        st.caption(f"Backend: {api_base_url}")
+        st.caption(f"Modelo Gemini: {health.get('gemini_model', 'N/A')}")
 
     return {
         "iso_code": selected_iso,
@@ -303,7 +361,25 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
             WORLDBANK_GDP_COLUMN: "PIB constante 2015 (USD)",
         }
     )
-    st.dataframe(display_df, width="stretch", hide_index=True)
+    column_config = {
+        "Año": st.column_config.NumberColumn("Año", format="%d"),
+        "CO2 (Mt)": st.column_config.NumberColumn("CO2 (Mt)", format="%.2f"),
+        "CO2 per cápita (t/hab)": st.column_config.NumberColumn(
+            "CO2 per cápita (t/hab)",
+            format="%.2f",
+        ),
+        "Población": st.column_config.NumberColumn("Población", format="%,.0f"),
+        "PIB constante 2015 (USD)": st.column_config.NumberColumn(
+            "PIB constante 2015 (USD)",
+            format="%,.0f",
+        ),
+    }
+    st.dataframe(
+        display_df,
+        width="stretch",
+        hide_index=True,
+        column_config=column_config,
+    )
 
     csv_bytes = display_df.to_csv(index=False).encode("utf-8")
     file_name = (
@@ -322,28 +398,25 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
 def _process_chat_question(
     question: str,
     analysis: AnalysisResult,
+    session_api_key: str | None = None,
 ) -> None:
-    """Envia la pregunta al endpoint POST /chat de FastAPI."""
+    """Envia la pregunta al backend activo (FastAPI o modo directo)."""
     cleaned_question = question.strip()
     if not cleaned_question:
         return
 
-    # Doble validacion del limite de 100 caracteres antes de llamar la API.
+    # Doble validacion del limite de caracteres antes de llamar la API.
     if len(cleaned_question) > MAX_CHAT_INPUT_CHARS:
         st.warning(
             f"La pregunta no puede superar {MAX_CHAT_INPUT_CHARS} caracteres."
         )
         return
 
-    messages: list[dict[str, str]] = st.session_state["chat_messages"]
-    history = [
-        ChatMessage(role=msg["role"], content=msg["content"])
-        for msg in messages
-    ]
+    messages: list[dict[str, Any]] = st.session_state["chat_messages"]
+    history = build_valid_chat_history(messages)
 
-    messages.append({"role": "user", "content": cleaned_question})
     try:
-        with st.spinner("Consultando la API FastAPI y Gemini..."):
+        with st.spinner("Consultando a Gemini con los datos del análisis..."):
             response = get_api_client().send_chat(
                 country_code=analysis.country_code,
                 start_year=analysis.start_year,
@@ -351,13 +424,23 @@ def _process_chat_question(
                 question=cleaned_question,
                 tolerance_pct=analysis.tolerance_pct,
                 history=history,
+                api_key=session_api_key,
             )
+        messages.append({"role": "user", "content": cleaned_question})
         messages.append({"role": "assistant", "content": response.answer})
     except (GeminiServiceError, EcoEconomyError) as exc:
         messages.append(
             {
+                "role": "user",
+                "content": cleaned_question,
+                "is_error": True,
+            }
+        )
+        messages.append(
+            {
                 "role": "assistant",
                 "content": f"No se pudo completar la consulta: {exc}",
+                "is_error": True,
             }
         )
 
@@ -382,9 +465,49 @@ def _apply_clean_styles() -> None:
     )
 
 
+def _render_session_api_key_form() -> None:
+    """Muestra un formulario seguro para usar una API key solo en la sesion."""
+    st.info(
+        "El servidor no tiene configurada una `GEMINI_API_KEY` compartida. "
+        "Puedes ingresar tu propia clave abajo para usar el asistente en "
+        "esta sesión."
+    )
+    with st.form("session_gemini_key_form", clear_on_submit=True):
+        raw_key = st.text_input(
+            "GEMINI_API_KEY (solo para tu sesión actual)",
+            type="password",
+            placeholder="AIza...",
+            autocomplete="off",
+            help=(
+                "Tu clave se guarda únicamente en la memoria privada de tu "
+                "sesión actual. Otros usuarios no pueden verla ni usarla, y "
+                "se borra al cerrar la pestaña o pulsar 'Quitar clave'."
+            ),
+        )
+        submitted = st.form_submit_button(
+            "Activar chatbot en esta sesión",
+            type="primary",
+        )
+        if submitted:
+            try:
+                validated = validate_session_api_key(raw_key)
+            except InvalidParameterError as exc:
+                st.error(str(exc))
+            else:
+                st.session_state[SESSION_API_KEY_STATE] = validated
+                st.rerun()
+
+    st.caption(
+        "Seguridad: la clave nunca se guarda en GitHub, en disco ni en "
+        "variables compartidas del servidor. Puedes crear una gratuita en "
+        "Google AI Studio (aistudio.google.com/apikey)."
+    )
+
+
 def _render_chatbot_tab(
     analysis: AnalysisResult,
     gemini_configured: bool,
+    supports_session_key: bool = False,
 ) -> None:
     """Renderiza el chatbot en un diseno limpio de dos columnas."""
     country_name = analysis.country or analysis.country_code
@@ -401,11 +524,17 @@ def _render_chatbot_tab(
         f"{analysis.start_year} - {analysis.end_year} | {decoupling_label}"
     )
 
-    if not gemini_configured:
-        st.warning(
-            "Para activar el chatbot, agrega tu GEMINI_API_KEY en el archivo "
-            ".env, reinicia FastAPI y recarga esta página."
-        )
+    session_key = _get_session_api_key() if supports_session_key else ""
+    using_session_key = (not gemini_configured) and bool(session_key)
+
+    if not gemini_configured and not using_session_key:
+        if supports_session_key:
+            _render_session_api_key_form()
+        else:
+            st.warning(
+                "Para activar el chatbot, agrega tu GEMINI_API_KEY en el "
+                "archivo .env, reinicia FastAPI y recarga esta página."
+            )
         return
 
     if btn_summary_col.button(
@@ -437,7 +566,11 @@ def _render_chatbot_tab(
         if pending:
             st.session_state["pending_prompt"] = None
             with chat_box:
-                _process_chat_question(question=pending, analysis=analysis)
+                _process_chat_question(
+                    question=pending,
+                    analysis=analysis,
+                    session_api_key=session_key if using_session_key else None,
+                )
 
         with chat_box:
             messages = st.session_state["chat_messages"]
@@ -456,10 +589,10 @@ def _render_chatbot_tab(
                     with st.chat_message(msg["role"]):
                         st.markdown(msg["content"])
 
-        # Caja de texto con limite de 100 caracteres debajo del chat.
+        # Caja de texto con limite de 300 caracteres debajo del chat.
         user_input = st.chat_input(
-            "Escribe tu pregunta sobre el país o OWID (máximo 100 "
-            "caracteres)...",
+            f"Escribe tu pregunta sobre el país o OWID (máximo "
+            f"{MAX_CHAT_INPUT_CHARS} caracteres)...",
             max_chars=MAX_CHAT_INPUT_CHARS,
         )
         if user_input:
@@ -467,17 +600,20 @@ def _render_chatbot_tab(
             st.rerun()
 
     with col_panel:
-        with st.container(border=True):
-            st.markdown("**Datos en contexto**")
-            st.caption(
-                f"PIB: {format_variation_pct(analysis.gdp_variation_pct)} | "
-                f"CO2: {format_variation_pct(analysis.co2_variation_pct)}"
-            )
-            st.caption(f"Clasificación: {analysis.classification}")
-            st.caption(
-                "El asistente responde únicamente sobre el análisis y el "
-                "dataset OWID."
-            )
+        if using_session_key:
+            with st.container(border=True):
+                st.markdown("**Clave privada de sesión**")
+                st.caption(
+                    "Activa solo para ti en esta pestaña. No se comparte con "
+                    "otros usuarios."
+                )
+                if st.button(
+                    "Quitar clave de esta sesión",
+                    width="stretch",
+                ):
+                    st.session_state.pop(SESSION_API_KEY_STATE, None)
+                    st.session_state["pending_prompt"] = None
+                    st.rerun()
 
         st.markdown("**Preguntas rápidas**")
         for idx, suggestion in enumerate(SUGGESTED_QUESTIONS):
@@ -510,18 +646,26 @@ def main() -> None:
         health = load_api_health()
         country_options = load_country_options()
     except EcoEconomyError as exc:
-        st.error(f"No se pudo conectar con el backend FastAPI: {exc}")
+        st.error(f"No se pudo inicializar el backend: {exc}")
         st.info(
-            "Ejecuta primero el servidor en otra terminal:\n\n"
-            "`uvicorn app.api.app:app --reload`"
+            "Si usas modo FastAPI local, inicia el servidor en otra "
+            "terminal:\n\n`uvicorn app.api.app:app --reload`"
         )
         return
 
     if not country_options:
-        st.error("La API no devolvió países disponibles en el dataset OWID.")
+        st.error("No se encontraron países disponibles en el dataset OWID.")
         return
 
-    params = _render_sidebar(country_options, health, client.base_url)
+    has_session_key = client.supports_session_api_key and bool(
+        _get_session_api_key()
+    )
+    params = _render_sidebar(
+        country_options,
+        health,
+        client.backend_label,
+        has_session_key=has_session_key,
+    )
     if params is None:
         return
 
@@ -534,7 +678,7 @@ def main() -> None:
     _sync_chat_context(context_key)
 
     try:
-        with st.spinner("Consultando datos desde la API FastAPI..."):
+        with st.spinner("Consultando datos de OWID y Banco Mundial..."):
             dataset, analysis = load_analysis_bundle(
                 iso_code=params["iso_code"],
                 start_year=params["start_year"],
@@ -544,6 +688,12 @@ def main() -> None:
             )
     except EcoEconomyError as exc:
         st.error(f"No se pudieron obtener los datos desde la API: {exc}")
+        st.caption(
+            "La API externa del Banco Mundial puede tardar unos segundos "
+            "extra en responder. Intenta nuevamente."
+        )
+        if st.button("Reintentar consulta", type="primary"):
+            st.rerun()
         return
 
     tab_overview, tab_data, tab_chat = st.tabs(
@@ -562,6 +712,7 @@ def main() -> None:
         _render_chatbot_tab(
             analysis=analysis,
             gemini_configured=bool(health.get("gemini_configured")),
+            supports_session_key=client.supports_session_api_key,
         )
 
 

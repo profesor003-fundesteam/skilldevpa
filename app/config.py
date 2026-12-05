@@ -21,7 +21,20 @@ DEFAULT_OWID_DATA_URL = (
 )
 DEFAULT_WORLDBANK_BASE_URL = "https://api.worldbank.org/v2"
 DEFAULT_WORLDBANK_INDICATOR = "NY.GDP.MKTP.KD"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = ("gemini-1.5-",)
+DEPRECATED_GEMINI_MODELS: frozenset[str] = frozenset({"gemini-2.5-flash"})
+
+logger = logging.getLogger(__name__)
+
+
+def is_deprecated_gemini_model(model: str) -> bool:
+    """Devuelve True si el modelo Gemini configurado es obsoleto."""
+    normalized = model.strip().lower()
+    return normalized in DEPRECATED_GEMINI_MODELS or any(
+        normalized.startswith(prefix)
+        for prefix in DEPRECATED_GEMINI_MODEL_PREFIXES
+    )
 
 
 def _parse_int_env(
@@ -113,6 +126,13 @@ class Settings:
             )
         if not gemini_model:
             raise ConfigurationError("GEMINI_MODEL no puede estar vacio.")
+        if is_deprecated_gemini_model(gemini_model):
+            logger.warning(
+                "El modelo Gemini configurado ('%s') esta obsoleto. "
+                "Actualiza GEMINI_MODEL a '%s'.",
+                gemini_model,
+                DEFAULT_GEMINI_MODEL,
+            )
         if log_level not in VALID_LOG_LEVELS:
             raise ConfigurationError(
                 f"LOG_LEVEL invalido: '{log_level}'. Valores validos: "

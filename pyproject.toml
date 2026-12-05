@@ -1,6 +1,7 @@
 [tool.ruff]
 line-length = 79
 target-version = "py311"
+extend-exclude = ["entregables-samsumg"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "S"]

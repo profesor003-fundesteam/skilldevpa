@@ -92,7 +92,7 @@ class TestGeminiServiceQueries:
         client = _mock_client(
             "  El PIB de Panama crecio mas rapido que sus emisiones.  "
         )
-        service = GeminiService(model="gemini-2.5-flash", client=client)
+        service = GeminiService(model="gemini-3.5-flash-lite", client=client)
         analysis = _sample_analysis()
 
         result = service.ask(
@@ -104,7 +104,7 @@ class TestGeminiServiceQueries:
         assert result.answer == (
             "El PIB de Panama crecio mas rapido que sus emisiones."
         )
-        assert result.model == "gemini-2.5-flash"
+        assert result.model == "gemini-3.5-flash-lite"
         assert result.country_code == "PAN"
         assert result.start_year == 2000
         assert result.end_year == 2022
@@ -112,7 +112,7 @@ class TestGeminiServiceQueries:
 
         # Verificamos los argumentos enviados al cliente de Gemini.
         call_kwargs = client.models.generate_content.call_args.kwargs
-        assert call_kwargs["model"] == "gemini-2.5-flash"
+        assert call_kwargs["model"] == "gemini-3.5-flash-lite"
         assert "Panama" in call_kwargs["contents"]
         assert "desacoplamiento_relativo" in call_kwargs["contents"]
         assert "¿Existe desacoplamiento en Panama?" in call_kwargs["contents"]
@@ -140,6 +140,25 @@ class TestGeminiServiceQueries:
         assert "Mensaje 0" not in prompt
         assert "Mensaje 1" not in prompt
         assert f"Mensaje {MAX_HISTORY_MESSAGES + 1}" in prompt
+
+    @pytest.mark.parametrize(
+        "deprecated_model",
+        ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.5-flash"],
+    )
+    def test_warns_when_using_deprecated_model(
+        self,
+        deprecated_model: str,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        client = _mock_client("ok")
+        with caplog.at_level("WARNING"):
+            GeminiService(model=deprecated_model, client=client)
+
+        assert any(
+            deprecated_model in record.message
+            and "obsoleto" in record.message.lower()
+            for record in caplog.records
+        )
 
     def test_summarize_analysis_uses_default_question(self) -> None:
         client = _mock_client("Resumen claro del analisis.")

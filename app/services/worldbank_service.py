@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
+from collections import OrderedDict
 from typing import Any
 
 import pandas as pd
@@ -31,8 +34,10 @@ WORLDBANK_COLUMNS: tuple[str, ...] = (
     WORLDBANK_GDP_COLUMN,
 )
 
-DEFAULT_PER_PAGE = 100
+DEFAULT_PER_PAGE = 500
 MAX_PAGES = 50
+DEFAULT_CACHE_TTL_SECONDS = 1800
+DEFAULT_CACHE_MAX_ENTRIES = 128
 INDICATOR_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
 
@@ -83,6 +88,8 @@ class WorldBankService:
         timeout_seconds: int = 15,
         max_retries: int = 3,
         session: requests.Session | None = None,
+        cache_ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
+        cache_max_entries: int = DEFAULT_CACHE_MAX_ENTRIES,
     ) -> None:
         """Inicializa el cliente de la API del Banco Mundial.
 
@@ -92,6 +99,8 @@ class WorldBankService:
             timeout_seconds: Tiempo maximo de espera por peticion HTTP.
             max_retries: Cantidad maxima de reintentos ante fallos 429/5xx.
             session: Sesion HTTP opcional para inyeccion en pruebas.
+            cache_ttl_seconds: Vigencia del cache en memoria (0 lo desactiva).
+            cache_max_entries: Cantidad maxima de consultas almacenadas.
 
         Raises:
             InvalidParameterError: Si la URL, indicador o limites son
@@ -113,21 +122,77 @@ class WorldBankService:
             raise InvalidParameterError(
                 "max_retries debe estar entre 0 y 10."
             )
+        if cache_ttl_seconds < 0:
+            raise InvalidParameterError(
+                "cache_ttl_seconds debe ser mayor o igual a 0."
+            )
+        if cache_max_entries < 1:
+            raise InvalidParameterError(
+                "cache_max_entries debe ser mayor o igual a 1."
+            )
 
         self._indicator = cleaned_indicator
         self._timeout_seconds = timeout_seconds
         self._owns_session = session is None
         self._session = session or _build_http_session(max_retries)
+        self._cache_ttl_seconds = cache_ttl_seconds
+        self._cache_max_entries = cache_max_entries
+        self._cache_lock = threading.Lock()
+        self._cache: OrderedDict[
+            tuple[str, int, int], tuple[float, pd.DataFrame]
+        ] = OrderedDict()
 
     @property
     def indicator(self) -> str:
         """Codigo de indicador configurado para las consultas de PIB."""
         return self._indicator
 
+    def clear_cache(self) -> None:
+        """Limpia todas las entradas almacenadas en el cache en memoria."""
+        with self._cache_lock:
+            self._cache.clear()
+
     def close(self) -> None:
-        """Cierra la sesion HTTP interna si fue creada por el servicio."""
+        """Cierra la sesion HTTP interna y libera el cache en memoria."""
+        self.clear_cache()
         if self._owns_session:
             self._session.close()
+
+    def _get_cached_dataframe(
+        self,
+        key: tuple[str, int, int],
+    ) -> pd.DataFrame | None:
+        """Devuelve una copia del DataFrame cacheado si sigue vigente."""
+        if self._cache_ttl_seconds <= 0:
+            return None
+
+        now = time.monotonic()
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return None
+            expires_at, cached_df = entry
+            if now >= expires_at:
+                del self._cache[key]
+                return None
+            self._cache.move_to_end(key)
+            return cached_df.copy()
+
+    def _store_cached_dataframe(
+        self,
+        key: tuple[str, int, int],
+        df: pd.DataFrame,
+    ) -> None:
+        """Almacena una copia del DataFrame respetando el limite LRU y TTL."""
+        if self._cache_ttl_seconds <= 0:
+            return
+
+        expires_at = time.monotonic() + self._cache_ttl_seconds
+        with self._cache_lock:
+            self._cache[key] = (expires_at, df.copy())
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_max_entries:
+                self._cache.popitem(last=False)
 
     def get_gdp(
         self,
@@ -154,36 +219,49 @@ class WorldBankService:
         """
         normalized_iso = normalize_iso_code(iso_code)
         valid_start, valid_end = validate_year_range(start_year, end_year)
+        cache_key = (normalized_iso, valid_start, valid_end)
 
-        records = self._fetch_all_pages(normalized_iso, valid_start, valid_end)
-        if not records:
-            logger.info(
-                "Banco Mundial sin registros para %s (%d-%d).",
+        df = self._get_cached_dataframe(cache_key)
+        if df is not None:
+            logger.debug(
+                "PIB obtenido desde cache local: %s (%d-%d).",
                 normalized_iso,
                 valid_start,
                 valid_end,
             )
-            return _empty_gdp_dataframe()
-
-        df = self._records_to_dataframe(
-            records=records,
-            fallback_iso=normalized_iso,
-            start_year=valid_start,
-            end_year=valid_end,
-        )
+        else:
+            records = self._fetch_all_pages(
+                normalized_iso, valid_start, valid_end
+            )
+            if not records:
+                logger.info(
+                    "Banco Mundial sin registros para %s (%d-%d).",
+                    normalized_iso,
+                    valid_start,
+                    valid_end,
+                )
+                df = _empty_gdp_dataframe()
+            else:
+                df = self._records_to_dataframe(
+                    records=records,
+                    fallback_iso=normalized_iso,
+                    start_year=valid_start,
+                    end_year=valid_end,
+                )
+                logger.info(
+                    "PIB recuperado desde Banco Mundial: %s (%d-%d) -> %d "
+                    "filas.",
+                    normalized_iso,
+                    valid_start,
+                    valid_end,
+                    len(df),
+                )
+            self._store_cached_dataframe(cache_key, df)
 
         if drop_missing_gdp:
-            df = df.dropna(subset=[WORLDBANK_GDP_COLUMN]).reset_index(
+            return df.dropna(subset=[WORLDBANK_GDP_COLUMN]).reset_index(
                 drop=True
             )
-
-        logger.info(
-            "PIB recuperado desde Banco Mundial: %s (%d-%d) -> %d filas.",
-            normalized_iso,
-            valid_start,
-            valid_end,
-            len(df),
-        )
         return df
 
     def _fetch_all_pages(

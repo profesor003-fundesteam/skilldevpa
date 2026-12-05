@@ -27,7 +27,8 @@ from app.models.schemas import (
 from app.services.worldbank_service import WORLDBANK_GDP_COLUMN
 
 DEFAULT_API_BASE_URL = "http://127.0.0.1:8000"
-DEFAULT_API_TIMEOUT_SECONDS = 30
+DEFAULT_API_TIMEOUT_SECONDS = 65
+LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -113,20 +114,57 @@ class EcoEconomyApiClient:
         self._timeout_seconds = timeout_seconds
         self._owns_session = session is None
         self._session = session or requests.Session()
+        if (
+            self._owns_session
+            and urlparse(self._base_url).hostname in LOCAL_LOOPBACK_HOSTS
+        ):
+            # Evita que variables HTTP_PROXY del entorno intercepten localhost.
+            self._session.trust_env = False
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> EcoEconomyApiClient:
-        """Lee API_BASE_URL desde .env o usa http://127.0.0.1:8000."""
+        """Lee API_BASE_URL y API_TIMEOUT_SECONDS desde .env."""
         dotenv_path = env_file or (PROJECT_ROOT / ".env")
         if dotenv_path.exists():
             load_dotenv(dotenv_path=dotenv_path, override=False)
         base_url = os.getenv("API_BASE_URL", DEFAULT_API_BASE_URL)
-        return cls(base_url=base_url)
+        raw_timeout = os.getenv("API_TIMEOUT_SECONDS", "").strip()
+        timeout_seconds = DEFAULT_API_TIMEOUT_SECONDS
+        if raw_timeout:
+            try:
+                parsed_timeout = int(raw_timeout)
+                if 5 <= parsed_timeout <= 180:
+                    timeout_seconds = parsed_timeout
+            except ValueError:
+                pass
+        return cls(base_url=base_url, timeout_seconds=timeout_seconds)
 
     @property
     def base_url(self) -> str:
         """URL base del servidor FastAPI configurado."""
         return self._base_url
+
+    @property
+    def backend_label(self) -> str:
+        """Etiqueta legible del backend HTTP para mostrar en la interfaz."""
+        return f"FastAPI ({self._base_url})"
+
+    @property
+    def supports_session_api_key(self) -> bool:
+        """Indica que las claves de sesion no se envian por HTTP."""
+        return False
+
+    def is_available(self, timeout_seconds: float = 1.5) -> bool:
+        """Verifica rapidamente si el servidor FastAPI responde en /health."""
+        try:
+            response = self._session.request(
+                method="GET",
+                url=f"{self._base_url}/health",
+                timeout=timeout_seconds,
+            )
+            return response.status_code == 200
+        except requests.RequestException:
+            return False
 
     def close(self) -> None:
         """Cierra la sesion HTTP interna si fue creada por el cliente."""
@@ -182,6 +220,10 @@ class EcoEconomyApiClient:
         series = payload.get("series") or []
 
         df = _series_to_dataframe(country_code, country, series)
+        wb_years_raw = coverage_data.get(
+            "worldbank_years",
+            coverage_data.get("comparable_years", []),
+        )
         coverage = SourceCoverage(
             iso_code=country_code,
             requested_start_year=int(period["start_year"]),
@@ -189,9 +231,7 @@ class EcoEconomyApiClient:
             owid_years=tuple(
                 int(y) for y in coverage_data.get("owid_years", [])
             ),
-            worldbank_years=tuple(
-                int(y) for y in coverage_data.get("comparable_years", [])
-            ),
+            worldbank_years=tuple(int(y) for y in wb_years_raw),
             comparable_years=tuple(
                 int(y) for y in coverage_data.get("comparable_years", [])
             ),
@@ -241,8 +281,12 @@ class EcoEconomyApiClient:
         question: str,
         tolerance_pct: float = 1.0,
         history: Sequence[ChatMessage] | None = None,
+        api_key: str | None = None,
     ) -> GeminiResponse:
         """Envia la consulta del chatbot al endpoint POST /chat."""
+        # En modo HTTP la clave siempre vive en el servidor FastAPI, nunca
+        # se envia desde el cliente por la red.
+        _ = api_key
         history_payload = [
             {"role": item.role, "content": item.content}
             for item in (history or [])

@@ -17,14 +17,19 @@ __pycache__/
 build/
 dist/
 
-# Variables de entorno y secretos
+# Variables de entorno y secretos (nunca subir a GitHub ni Streamlit Cloud)
 .env
 .env.*
 !.env.example
 .streamlit/secrets.toml
+.streamlit/secrets*.toml
+!.streamlit/secrets.toml.example
 *.pem
 *.key
 *.secret
+
+# Carpetas locales de trabajo / entregables que no van a deploy
+entregables-samsumg/
 
 # Pruebas, cobertura y linters
 .pytest_cache/
@@ -34,13 +39,18 @@ htmlcov/
 .ruff_cache/
 .mypy_cache/
 
-# Logs y archivos temporales
+# Logs, bases de datos locales y archivos temporales
 *.log
 logs/
 tmp/
 *.tmp
+*.db
+*.sqlite
+*.sqlite3
 data/*.tmp
 data/*.bak
+data/*.csv.tmp
+data/*.csv.bak
 
 # Editores y sistema operativo
 .vscode/

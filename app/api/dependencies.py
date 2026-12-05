@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
 
 from app.config import Settings
@@ -44,6 +45,19 @@ def get_integration_service() -> DataIntegrationService:
     )
 
 
-def get_gemini_service() -> GeminiService:
-    """Construye el servicio de Gemini validando la clave configurada."""
-    return GeminiService.from_settings(get_settings())
+def get_gemini_service() -> Iterator[GeminiService]:
+    """Construye y cierra el servicio de Gemini por cada solicitud."""
+    service = GeminiService.from_settings(get_settings())
+    try:
+        yield service
+    finally:
+        service.close()
+
+
+def close_cached_resources() -> None:
+    """Cierra sesiones HTTP cacheadas y limpia los singletons al apagar."""
+    if get_integration_service.cache_info().currsize > 0:
+        get_integration_service().close()
+    get_integration_service.cache_clear()
+    get_owid_service.cache_clear()
+    get_settings.cache_clear()

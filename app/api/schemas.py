@@ -74,6 +74,7 @@ class CoverageSchema(BaseModel):
     """Cobertura temporal entre OWID y el Banco Mundial."""
 
     owid_years: list[int] = Field(default_factory=list)
+    worldbank_years: list[int] = Field(default_factory=list)
     comparable_years: list[int]
     missing_years: list[int]
 
@@ -100,15 +101,24 @@ class ChatMessageSchema(BaseModel):
     content: str = Field(..., min_length=1, max_length=2000)
 
 
+MAX_CHAT_QUESTION_LENGTH = 300
+MAX_CHAT_HISTORY_ITEMS = 20
+
+
 class ChatRequest(BaseModel):
     """Cuerpo de entrada para el endpoint POST /chat."""
 
     country_code: str = Field(..., min_length=3, max_length=10)
     start_year: int = Field(..., ge=1750)
     end_year: int = Field(..., ge=1750)
-    question: str = Field(..., min_length=1, max_length=100)
+    question: str = Field(
+        ..., min_length=1, max_length=MAX_CHAT_QUESTION_LENGTH
+    )
     tolerance_pct: float = Field(default=1.0, ge=0.0, le=100.0)
-    history: list[ChatMessageSchema] = Field(default_factory=list)
+    history: list[ChatMessageSchema] = Field(
+        default_factory=list,
+        max_length=MAX_CHAT_HISTORY_ITEMS,
+    )
 
     @field_validator("question")
     @classmethod

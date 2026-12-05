@@ -10,7 +10,7 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from app.api.app import create_app
+from app.api.app import GENERIC_DATA_SOURCE_ERROR, create_app
 from app.api.dependencies import (
     get_gemini_service,
     get_integration_service,
@@ -18,7 +18,11 @@ from app.api.dependencies import (
     get_settings,
 )
 from app.config import Settings
-from app.exceptions import ConfigurationError, GeminiServiceError
+from app.exceptions import (
+    ConfigurationError,
+    DataSourceError,
+    GeminiServiceError,
+)
 from app.services.data_integration_service import DataIntegrationService
 from app.services.gemini_service import GeminiService
 from app.services.owid_service import OwidService
@@ -60,7 +64,7 @@ def _build_test_client(
         owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
         worldbank_api_base_url="https://api.worldbank.org/v2",
         worldbank_gdp_indicator="NY.GDP.MKTP.KD",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.5-flash-lite",
         http_timeout_seconds=15,
         http_max_retries=1,
         log_level="INFO",
@@ -99,7 +103,7 @@ def _build_test_client(
             SimpleNamespace(text=gemini_answer)
         )
     gemini_service = GeminiService(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         client=mock_genai_client,
     )
 
@@ -125,7 +129,7 @@ class TestHealthAndCountriesEndpoints:
         assert body["status"] == "ok"
         assert body["owid_dataset_available"] is True
         assert body["gemini_configured"] is True
-        assert body["gemini_model"] == "gemini-2.5-flash"
+        assert body["gemini_model"] == "gemini-3.5-flash-lite"
         assert body["worldbank_indicator"] == "NY.GDP.MKTP.KD"
 
     def test_countries_lists_and_filters_by_search(
@@ -183,6 +187,7 @@ class TestAnalysisEndpoint:
         assert body["classification"] == "Crecimiento con mayores emisiones"
         assert body["decoupling_status"] == "sin_desacoplamiento"
         assert body["coverage"]["owid_years"] == [2020, 2022]
+        assert body["coverage"]["worldbank_years"] == [2020, 2022]
         assert len(body["series"]) == 2
         assert body["series"][0]["year"] == 2020
 
@@ -214,6 +219,22 @@ class TestAnalysisEndpoint:
         )
         assert response.status_code == 502
 
+    def test_sanitizes_internal_paths_on_data_source_error(
+        self, tmp_path: Path
+    ) -> None:
+        failing_owid = MagicMock(spec=OwidService)
+        failing_owid.get_available_countries.side_effect = DataSourceError(
+            "No se encontro /var/private/secret/owid.csv"
+        )
+        api = create_app()
+        api.dependency_overrides[get_owid_service] = lambda: failing_owid
+        client = TestClient(api)
+
+        response = client.get("/countries")
+        assert response.status_code == 500
+        assert response.json()["detail"] == GENERIC_DATA_SOURCE_ERROR
+        assert "/var/private/secret" not in response.text
+
 
 class TestChatEndpoint:
     """Pruebas del endpoint POST /chat."""
@@ -241,9 +262,9 @@ class TestChatEndpoint:
         body = response.json()
         assert body["answer"] == "El PIB y el CO2 de Panama aumentaron."
         assert body["country_code"] == "PAN"
-        assert body["model"] == "gemini-2.5-flash"
+        assert body["model"] == "gemini-3.5-flash-lite"
 
-    def test_chat_validates_max_100_chars_and_blank_question(
+    def test_chat_validates_question_and_history_limits(
         self, tmp_path: Path
     ) -> None:
         client = _build_test_client(tmp_path)
@@ -254,7 +275,7 @@ class TestChatEndpoint:
                 "country_code": "PAN",
                 "start_year": 2020,
                 "end_year": 2022,
-                "question": "a" * 101,
+                "question": "a" * 301,
             },
         )
         assert too_long.status_code == 422
@@ -269,6 +290,76 @@ class TestChatEndpoint:
             },
         )
         assert blank.status_code == 422
+
+        too_much_history = client.post(
+            "/chat",
+            json={
+                "country_code": "PAN",
+                "start_year": 2020,
+                "end_year": 2022,
+                "question": "¿Hubo desacoplamiento?",
+                "history": [
+                    {"role": "user", "content": f"msg {idx}"}
+                    for idx in range(21)
+                ],
+            },
+        )
+        assert too_much_history.status_code == 422
+
+    def test_chat_includes_owid_summary_in_gemini_prompt(
+        self, tmp_path: Path
+    ) -> None:
+        csv_path = tmp_path / "owid_summary.csv"
+        csv_path.write_text(SAMPLE_OWID_CSV, encoding="utf-8")
+        owid_service = OwidService(data_path=csv_path)
+        wb_payload = [
+            {"page": 1, "pages": 1, "per_page": 100, "total": 2},
+            [
+                {
+                    "country": {"id": "PA", "value": "Panama"},
+                    "countryiso3code": "PAN",
+                    "date": "2020",
+                    "value": 54_000_000_000.0,
+                },
+                {
+                    "country": {"id": "PA", "value": "Panama"},
+                    "countryiso3code": "PAN",
+                    "date": "2022",
+                    "value": 67_400_000_000.0,
+                },
+            ],
+        ]
+        wb_service = WorldBankService(session=_mock_wb_session(wb_payload))
+        integration = DataIntegrationService(owid_service, wb_service)
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = SimpleNamespace(
+            text="Pico en 2022."
+        )
+        gemini_service = GeminiService(
+            model="gemini-3.5-flash-lite", client=mock_client
+        )
+
+        api = create_app()
+        api.dependency_overrides[get_integration_service] = lambda: integration
+        api.dependency_overrides[get_gemini_service] = lambda: gemini_service
+        client = TestClient(api)
+
+        response = client.post(
+            "/chat",
+            json={
+                "country_code": "PAN",
+                "start_year": 2020,
+                "end_year": 2022,
+                "question": "¿En que ano hubo mas emisiones?",
+            },
+        )
+        assert response.status_code == 200
+        sent_prompt = (
+            mock_client.models.generate_content.call_args.kwargs["contents"]
+        )
+        assert '"owid_summary"' in sent_prompt
+        assert '"peak_co2"' in sent_prompt
 
     @pytest.mark.parametrize(
         ("exc", "expected_status"),

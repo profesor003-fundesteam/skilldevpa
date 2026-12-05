@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
 import requests
 
+from app.config import Settings
 from app.exceptions import (
     ExternalAPIError,
     GeminiServiceError,
@@ -20,6 +22,8 @@ from app.exceptions import (
 from app.models.schemas import (
     ChatMessage,
     ComparableDataset,
+    CountryInfo,
+    GeminiResponse,
     SourceCoverage,
 )
 from app.services.analysis_service import (
@@ -33,16 +37,25 @@ from frontend.charts import (
     build_owid_per_capita_chart,
     build_start_end_comparison_chart,
 )
+from frontend.local_client import (
+    LocalEcoEconomyClient,
+    create_backend_client,
+    sync_streamlit_secrets_to_env,
+    validate_session_api_key,
+)
 from frontend.ui_helpers import (
     SUGGESTED_QUESTIONS,
     build_interpretation_text,
     build_owid_context,
+    build_valid_chat_history,
+    filter_country_options,
     format_carbon_intensity,
     format_co2_mt,
     format_decoupling_label,
     format_gdp_usd,
     format_trend_label,
     format_variation_pct,
+    validate_country_search,
 )
 
 
@@ -196,6 +209,61 @@ class TestUiHelpers:
         missing_text = build_interpretation_text(missing)
         assert "No hay datos comparables" in missing_text
 
+    def test_build_valid_chat_history_excludes_error_turns(self) -> None:
+        raw_messages = [
+            {"role": "user", "content": "¿Cómo cambió el PIB?"},
+            {"role": "assistant", "content": "Subió un 24%."},
+            {
+                "role": "user",
+                "content": "Pregunta fallida",
+                "is_error": True,
+            },
+            {
+                "role": "assistant",
+                "content": "No se pudo completar la consulta: timeout",
+                "is_error": True,
+            },
+        ]
+        history = build_valid_chat_history(raw_messages)
+        assert history == [
+            ChatMessage(role="user", content="¿Cómo cambió el PIB?"),
+            ChatMessage(role="assistant", content="Subió un 24%."),
+        ]
+
+    def test_country_search_validates_and_filters_correctly(self) -> None:
+        options = [
+            ("PAN", "Panama (PAN)"),
+            ("CRI", "Costa Rica (CRI)"),
+            ("ESP", "España (ESP)"),
+            ("CHL", "Chile (CHL)"),
+        ]
+
+        assert validate_country_search("   ") == ""
+        assert validate_country_search("  Costa Rica ") == "Costa Rica"
+        assert filter_country_options(options, "") == options
+        assert filter_country_options(options, "Panamá") == [
+            ("PAN", "Panama (PAN)")
+        ]
+        assert filter_country_options(options, "espana") == [
+            ("ESP", "España (ESP)")
+        ]
+        assert filter_country_options(options, "CRI") == [
+            ("CRI", "Costa Rica (CRI)")
+        ]
+
+        invalid_inputs = [
+            "Panama123",
+            "Pan*ma",
+            "Pan[a]",
+            "Pan{a}",
+            "Pan+ma",
+            "Pan¨ma",
+            "A" * 21,
+        ]
+        for bad_query in invalid_inputs:
+            with pytest.raises(InvalidParameterError):
+                validate_country_search(bad_query)
+
 
 class TestPlotlyCharts:
     """Pruebas de construccion de graficas Plotly con datos y vacias."""
@@ -264,7 +332,7 @@ class TestEcoEconomyApiClient:
                 {
                     "status": "ok",
                     "gemini_configured": True,
-                    "gemini_model": "gemini-2.5-flash",
+                    "gemini_model": "gemini-3.5-flash-lite",
                 }
             ),
             _mock_api_response(
@@ -299,6 +367,7 @@ class TestEcoEconomyApiClient:
                     "decoupling_status": "sin_desacoplamiento",
                     "coverage": {
                         "owid_years": [2020, 2022],
+                        "worldbank_years": [2020, 2021, 2022],
                         "comparable_years": [2020, 2022],
                         "missing_years": [2021],
                     },
@@ -335,6 +404,7 @@ class TestEcoEconomyApiClient:
         assert dataset.country == "Panama"
         assert len(dataset.data) == 2
         assert dataset.coverage.owid_years == (2020, 2022)
+        assert dataset.coverage.worldbank_years == (2020, 2021, 2022)
         assert analysis.classification == "Crecimiento con mayores emisiones"
         assert analysis.decoupling_status == "sin_desacoplamiento"
 
@@ -343,7 +413,7 @@ class TestEcoEconomyApiClient:
         mock_session.request.return_value = _mock_api_response(
             {
                 "answer": "Respuesta desde FastAPI.",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "country_code": "PAN",
                 "start_year": 2020,
                 "end_year": 2022,
@@ -376,3 +446,251 @@ class TestEcoEconomyApiClient:
         # URL invalida en el constructor.
         with pytest.raises(InvalidParameterError):
             EcoEconomyApiClient(base_url="ftp://invalido")
+
+    def test_disables_proxy_env_for_loopback_hosts_only(self) -> None:
+        local_client = EcoEconomyApiClient(base_url="http://127.0.0.1:8000")
+        remote_client = EcoEconomyApiClient(
+            base_url="https://api.example.com"
+        )
+        try:
+            assert local_client._session.trust_env is False
+            assert remote_client._session.trust_env is True
+        finally:
+            local_client.close()
+            remote_client.close()
+
+
+class TestLocalBackendClient:
+    """Pruebas del cliente en memoria y selector automatico de backend."""
+
+    def test_sync_streamlit_secrets_only_sets_missing_allowed_keys(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setenv("GEMINI_MODEL", "existing-model")
+
+        sync_streamlit_secrets_to_env(
+            secrets={
+                "GEMINI_API_KEY": "secret-from-streamlit",
+                "GEMINI_MODEL": "ignored-override",
+                "UNRELATED_KEY": "should-not-be-copied",
+            }
+        )
+
+        assert (
+            Settings.from_env().gemini_api_key == "secret-from-streamlit"
+        )
+        assert Settings.from_env().gemini_model == "existing-model"
+
+    def test_local_client_executes_health_data_and_chat(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        csv_path = tmp_path / "owid_co2.csv"
+        csv_path.write_text("country,iso_code,year,co2\n", encoding="utf-8")
+        settings = Settings(
+            base_dir=tmp_path,
+            owid_data_path=csv_path,
+            owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
+            worldbank_api_base_url="https://api.worldbank.org/v2",
+            worldbank_gdp_indicator="NY.GDP.MKTP.KD",
+            gemini_model="gemini-3.5-flash-lite",
+            http_timeout_seconds=30,
+            http_max_retries=2,
+            log_level="INFO",
+            gemini_api_key="test-key",
+        )
+        mock_owid = MagicMock()
+        mock_owid.get_available_countries.return_value = [
+            CountryInfo(iso_code="PAN", country="Panama")
+        ]
+        mock_owid.get_available_years.return_value = [2015, 2018]
+
+        mock_integration = MagicMock()
+        mock_integration.get_comparable_dataset.return_value = (
+            _sample_dataset(num_years=4)
+        )
+
+        client = LocalEcoEconomyClient(
+            settings=settings,
+            owid_service=mock_owid,
+            integration_service=mock_integration,
+        )
+
+        health = client.get_health()
+        assert health["status"] == "ok"
+        assert health["owid_dataset_available"] is True
+        assert health["gemini_configured"] is True
+        assert client.get_countries() == [("PAN", "Panama (PAN)")]
+        assert client.get_country_years("pan") == [2015, 2018]
+
+        dataset, analysis = client.get_analysis("PAN", 2015, 2018)
+        assert dataset.country == "Panama"
+        assert analysis.country_code == "PAN"
+
+        fake_gemini = MagicMock()
+        fake_gemini.ask.return_value = GeminiResponse(
+            answer="Respuesta en modo directo.",
+            model="gemini-3.5-flash-lite",
+            country_code="PAN",
+            start_year=2015,
+            end_year=2018,
+        )
+        with patch(
+            "frontend.local_client.GeminiService.from_settings",
+            return_value=fake_gemini,
+        ):
+            chat_resp = client.send_chat("PAN", 2015, 2018, "¿Resumen?")
+        assert chat_resp.answer == "Respuesta en modo directo."
+        fake_gemini.close.assert_called_once()
+        client.close()
+
+    def test_create_backend_client_respects_mode_and_auto_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        empty_env = tmp_path / ".env"
+
+        monkeypatch.setenv("BACKEND_MODE", "local")
+        local_client = create_backend_client(env_file=empty_env)
+        try:
+            assert isinstance(local_client, LocalEcoEconomyClient)
+        finally:
+            local_client.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "api")
+        monkeypatch.setenv("API_BASE_URL", "http://127.0.0.1:8000")
+        api_client = create_backend_client(env_file=empty_env)
+        try:
+            assert isinstance(api_client, EcoEconomyApiClient)
+        finally:
+            api_client.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "auto")
+        with patch.object(
+            EcoEconomyApiClient,
+            "is_available",
+            return_value=True,
+        ):
+            auto_api = create_backend_client(env_file=empty_env)
+            try:
+                assert isinstance(auto_api, EcoEconomyApiClient)
+            finally:
+                auto_api.close()
+
+        with patch.object(
+            EcoEconomyApiClient,
+            "is_available",
+            return_value=False,
+        ):
+            auto_local = create_backend_client(env_file=empty_env)
+            try:
+                assert isinstance(auto_local, LocalEcoEconomyClient)
+            finally:
+                auto_local.close()
+
+        monkeypatch.setenv("BACKEND_MODE", "invalido")
+        with pytest.raises(InvalidParameterError):
+            create_backend_client(env_file=empty_env)
+
+    def test_session_api_key_is_validated_and_never_shared_globally(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import os
+
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+        assert (
+            validate_session_api_key("  AIzaSyDemoKey123456789  ")
+            == "AIzaSyDemoKey123456789"
+        )
+        for bad_key in ("", "short", "AIza con espacios 123", "AIzañ12345678"):
+            with pytest.raises(InvalidParameterError) as exc_info:
+                validate_session_api_key(bad_key)
+            assert bad_key not in str(exc_info.value) or bad_key == ""
+
+        csv_path = tmp_path / "owid_co2.csv"
+        csv_path.write_text("country,iso_code,year,co2\n", encoding="utf-8")
+        settings = Settings(
+            base_dir=tmp_path,
+            owid_data_path=csv_path,
+            owid_data_url="https://owid-public.owid.io/data/co2/owid-co2-data.csv",
+            worldbank_api_base_url="https://api.worldbank.org/v2",
+            worldbank_gdp_indicator="NY.GDP.MKTP.KD",
+            gemini_model="gemini-3.5-flash-lite",
+            http_timeout_seconds=30,
+            http_max_retries=2,
+            log_level="INFO",
+            gemini_api_key="",
+        )
+        mock_integration = MagicMock()
+        mock_integration.get_comparable_dataset.return_value = (
+            _sample_dataset(num_years=4)
+        )
+        client = LocalEcoEconomyClient(
+            settings=settings,
+            owid_service=MagicMock(),
+            integration_service=mock_integration,
+        )
+        assert client.supports_session_api_key is True
+
+        fake_gemini = MagicMock()
+        fake_gemini.ask.return_value = GeminiResponse(
+            answer="Respuesta privada.",
+            model="gemini-3.5-flash-lite",
+            country_code="PAN",
+            start_year=2015,
+            end_year=2018,
+        )
+        with patch(
+            "frontend.local_client.GeminiService",
+            return_value=fake_gemini,
+        ) as mock_cls:
+            resp = client.send_chat(
+                "PAN",
+                2015,
+                2018,
+                "¿Resumen?",
+                api_key="AIzaSyPrivateSessionKey12345",
+            )
+
+        assert resp.answer == "Respuesta privada."
+        mock_cls.assert_called_once_with(
+            api_key="AIzaSyPrivateSessionKey12345",
+            model="gemini-3.5-flash-lite",
+            timeout_seconds=30,
+        )
+        fake_gemini.close.assert_called_once()
+        # Nunca debe contaminar os.environ ni el cliente cacheado.
+        assert os.getenv("GEMINI_API_KEY") is None
+        assert client.get_health()["gemini_configured"] is False
+        client.close()
+
+    def test_http_api_client_never_transmits_session_api_key(self) -> None:
+        mock_session = MagicMock(spec=requests.Session)
+        mock_session.request.return_value = _mock_api_response(
+            {
+                "answer": "OK",
+                "model": "gemini-3.5-flash-lite",
+                "country_code": "PAN",
+                "start_year": 2020,
+                "end_year": 2022,
+            }
+        )
+        http_client = EcoEconomyApiClient(session=mock_session)
+        assert http_client.supports_session_api_key is False
+
+        http_client.send_chat(
+            "PAN",
+            2020,
+            2022,
+            "¿Resumen?",
+            api_key="AIzaSyShouldNotBeSentOverHttp",
+        )
+        sent_json = mock_session.request.call_args.kwargs["json"]
+        assert "api_key" not in sent_json
+        assert "AIzaSyShouldNotBeSentOverHttp" not in json.dumps(sent_json)
