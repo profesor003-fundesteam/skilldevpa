@@ -361,7 +361,25 @@ def _render_data_tab(dataset: ComparableDataset) -> None:
             WORLDBANK_GDP_COLUMN: "PIB constante 2015 (USD)",
         }
     )
-    st.dataframe(display_df, width="stretch", hide_index=True)
+    column_config = {
+        "Año": st.column_config.NumberColumn("Año", format="%d"),
+        "CO2 (Mt)": st.column_config.NumberColumn("CO2 (Mt)", format="%.2f"),
+        "CO2 per cápita (t/hab)": st.column_config.NumberColumn(
+            "CO2 per cápita (t/hab)",
+            format="%.2f",
+        ),
+        "Población": st.column_config.NumberColumn("Población", format="%,.0f"),
+        "PIB constante 2015 (USD)": st.column_config.NumberColumn(
+            "PIB constante 2015 (USD)",
+            format="%,.0f",
+        ),
+    }
+    st.dataframe(
+        display_df,
+        width="stretch",
+        hide_index=True,
+        column_config=column_config,
+    )
 
     csv_bytes = display_df.to_csv(index=False).encode("utf-8")
     file_name = (
